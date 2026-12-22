@@ -1,6 +1,53 @@
 #include "BasicMath.h"
 #include "PairMatch.h"
 #include "Parameters.h"
+#include "BoundedRaster.h"
+#include <algorithm>
+#include <cmath>
+
+namespace {
+bool checkTriangulatedDepth(
+    const float *CM,
+    const float *CN,
+    const float *p1,
+    const float *p2,
+    int id1,
+    int id2,
+    const float *range1,
+    const float *range2)
+{
+    const float w1_c1 = CM[11] + CM[8] * p1[0] + CM[9] * p1[1] + CM[10] * p1[2];
+    const float w2_c1 = CM[11] + CM[8] * p2[0] + CM[9] * p2[1] + CM[10] * p2[2];
+    const float w1_c2 = CN[11] + CN[8] * p1[0] + CN[9] * p1[1] + CN[10] * p1[2];
+    const float w2_c2 = CN[11] + CN[8] * p2[0] + CN[9] * p2[1] + CN[10] * p2[2];
+    if (!std::isfinite(w1_c1) || !std::isfinite(w2_c1) || !std::isfinite(w1_c2) || !std::isfinite(w2_c2) ||
+        w1_c1 <= 1e-3f || w2_c1 <= 1e-3f || w1_c2 <= 1e-3f || w2_c2 <= 1e-3f)
+        return false;
+
+    if (range1 != nullptr && id1 >= 0)
+    {
+        const float *r1 = range1 + id1 * 4;
+        if (std::isfinite(r1[0]) && std::isfinite(r1[1]) && r1[0] <= r1[1] &&
+            (w1_c1 < r1[0] || w1_c1 > r1[1]))
+            return false;
+        if (std::isfinite(r1[2]) && std::isfinite(r1[3]) && r1[2] <= r1[3] &&
+            (w2_c1 < r1[2] || w2_c1 > r1[3]))
+            return false;
+    }
+
+    if (range2 != nullptr && id2 >= 0)
+    {
+        const float *r2 = range2 + id2 * 4;
+        const float minD2 = std::min(r2[0], r2[2]);
+        const float maxD2 = std::max(r2[1], r2[3]);
+        const float wMidC2 = 0.5f * (w1_c2 + w2_c2);
+        if (std::isfinite(minD2) && std::isfinite(maxD2) && minD2 <= maxD2 &&
+            (wMidC2 < minD2 || wMidC2 > maxD2))
+            return false;
+    }
+    return true;
+}
+} // namespace
 #define PI 3.14159265
 #define PI_6 0.523598
 #define PI_2 1.570796
@@ -30,7 +77,7 @@ int checkAng(float *a1, float *a2, bool &bvalid, bool &bchange)
         bvalid = 0;
         return 0;
     }
-    else if (angDiff(a1[1], a2[1]) > PI_2)
+    else if (std::abs(angDiff(a1[1], a2[1])) > PI_2)
     {
         if (a1[2] == a2[3] && a1[3] == a2[2])
         {
@@ -114,15 +161,25 @@ void depthRange(float *C, float *CM, float *CN, float *itpm, float *principal_r,
     vec12[0] = pt2d2[0] - pt2d1[0];
     vec12[1] = pt2d2[1] - pt2d1[1];
     float norm_vec12 = norm_v2(vec12);
-    vec12[0] = vec12[0] / norm_vec12;
-    vec12[1] = vec12[1] / norm_vec12;
+    if (norm_vec12 > 1e-6f && std::isfinite(norm_vec12))
+    {
+        vec12[0] = vec12[0] / norm_vec12;
+        vec12[1] = vec12[1] / norm_vec12;
 
-    // ��ֵ���� �˴������������� pt2d1 Ӧ���Ǽ�ȥ 10*vec
-    x1 = pt2d1[0] - 10 * vec12[0];
-    y1 = pt2d1[1] - 10 * vec12[1];
+        x1 = pt2d1[0] - 8.0f * vec12[0];
+        y1 = pt2d1[1] - 8.0f * vec12[1];
 
-    x2 = pt2d2[0] + 10 * vec12[0];
-    y2 = pt2d2[1] + 10 * vec12[1];
+        x2 = pt2d2[0] + 8.0f * vec12[0];
+        y2 = pt2d2[1] + 8.0f * vec12[1];
+    }
+    else
+    {
+        x1 = pt2d1[0];
+        y1 = pt2d1[1];
+
+        x2 = pt2d2[0];
+        y2 = pt2d2[1];
+    }
 }
 
 bool checkEpipolar(float *lpm, float *lpn, float *epl, float max_error)
@@ -207,7 +264,7 @@ void obtainH(float *A, float *e, float *l11, float *l11f, float *l12, float *l21
 void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn, int lpsn_size, int *plMap, float *lm,
                     float *ln, cv::Mat CM_Mf, cv::Mat CN_Mf, cv::Mat Ae_Mf, cv::Mat F_Mf, float *M1Trans,
                     float *C1Trans, int imr, int imc, cv::Mat &match_H, cv::Mat &match_plane, cv::Mat &plane_line,
-                    float error_max, float max_ang, int index)
+                    float error_max, float max_ang, int index, const float *line_range1, const float *line_range2)
 {
 
     cv::Mat M_ = CM_Mf.reshape(0, 3);
@@ -249,7 +306,7 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
     float best_H[9];
 
     float vv[4];
-    float l_e1[3], l_e2[3], l_int_e1[3], l_int_e2[3];
+    float l11_e1[3], l11_e2[3], l12_e1[3], l12_e2[3], l_int_e1[3], l_int_e2[3];
 
     cv::Mat match_H_;
     cv::Mat match_H_row(1, 11, CV_32FC1);
@@ -261,8 +318,8 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
     cv::Mat match_plane_new;
 
     cv::Mat match_line_;
-    cv::Mat match_line_row(1, 4, CV_16UC1);
-    ushort *match_line_row_ptr = (ushort *)match_line_row.data;
+    cv::Mat match_line_row(1, 4, CV_32SC1);
+    int *match_line_row_ptr = (int *)match_line_row.data;
     cv::Mat match_line_new;
 
     cv::Mat match_score_;
@@ -290,6 +347,9 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
     int lpsn_id;
     bool junc_changed;
 
+    std::vector<int> seenInSearch(lpsn_size, 0);
+    int searchId = 0;
+
     for (int i = 0; i < lpsm_size; i++)
     {
         lpm = lpsm + i * 8;
@@ -300,6 +360,17 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
 
         l11 = lm + idl11 * 7;
         l12 = lm + idl12 * 7;
+
+        lineCross(l11, l11f);
+        p1[0] = l11[0]; p1[1] = l11[1]; p1[2] = 1;
+        p2[0] = l11[2]; p2[1] = l11[3]; p2[2] = 1;
+        mult_3_3_3(F, p1, l11_e1);
+        mult_3_3_3(F, p2, l11_e2);
+
+        p1[0] = l12[0]; p1[1] = l12[1]; p1[2] = 1;
+        p2[0] = l12[2]; p2[1] = l12[3]; p2[2] = 1;
+        mult_3_3_3(F, p1, l12_e1);
+        mult_3_3_3(F, p2, l12_e2);
 
         itpm[0] = lpm[2];
         itpm[1] = lpm[3];
@@ -330,10 +401,11 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
         }
 
         // obtain breshman points
-        Bresenham(x1, y1, x2, y2, xx, yy);
+        boundedSearchPixels(x1, y1, x2, y2, imc, imr, buffer + 1, xx, yy);
 
         bestID = -1;
         best_ang = 999;
+        ++searchId;
 
         for (int mm = 0; mm < xx.size(); mm++)
             for (int k = -buffer; k <= buffer; k++)
@@ -352,8 +424,9 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
 
                 lpsn_id = -lpsn_id - 1;
 
-                if (lpsn_id >= lpsn_size)
+                if (lpsn_id >= lpsn_size || seenInSearch[lpsn_id] == searchId)
                     continue;
+                seenInSearch[lpsn_id] = searchId;
 
                 lpn = lpsn + lpsn_id * 8;
                 angCellIND = lpn + 4;
@@ -386,23 +459,11 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
                 // cross line
                 lineCross(l21, l21f);
                 lineCross(l22, l22f);
-                lineCross(l11, l11f);
 
                 // further check the epipolar geometry
                 // first line
-                p1[0] = l11[0];
-                p1[1] = l11[1];
-                p1[2] = 1;
-
-                p2[0] = l11[2];
-                p2[1] = l11[3];
-                p2[2] = 1;
-
-                mult_3_3_3(F, p1, l_e1);
-                mult_3_3_3(F, p2, l_e2);
-
-                cross_v3(l_e1, l21f, l_int_e1);
-                cross_v3(l_e2, l21f, l_int_e2);
+                cross_v3(l11_e1, l21f, l_int_e1);
+                cross_v3(l11_e2, l21f, l_int_e2);
 
                 norm_by_v3(l_int_e1);
                 norm_by_v3(l_int_e2);
@@ -411,19 +472,8 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
                     continue;
 
                 // second line
-                p1[0] = l12[0];
-                p1[1] = l12[1];
-                p1[2] = 1;
-
-                p2[0] = l12[2];
-                p2[1] = l12[3];
-                p2[2] = 1;
-
-                mult_3_3_3(F, p1, l_e1);
-                mult_3_3_3(F, p2, l_e2);
-
-                cross_v3(l_e1, l22f, l_int_e1);
-                cross_v3(l_e2, l22f, l_int_e2);
+                cross_v3(l12_e1, l22f, l_int_e1);
+                cross_v3(l12_e2, l22f, l_int_e2);
 
                 norm_by_v3(l_int_e1);
                 norm_by_v3(l_int_e2);
@@ -436,8 +486,12 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
                 obtainH((float *)A.data, (float *)e.data, l11, l11f, l12, l21f, l22f, M_3_3, b_3, H_3_3, indl2);
 
                 // revise0322: reconstruct 3d line and check plane
-                tringulate3Dline(CN, l21, M1Trans, C1Trans, l11, pt3d1, pt3d2);
-                tringulate3Dline(CN, l22, M1Trans, C1Trans, l12, pt3d3, pt3d4);
+                const bool ok1 = tringulate3Dline(CN, l21, M1Trans, C1Trans, l11, pt3d1, pt3d2);
+                const bool ok2 = tringulate3Dline(CN, l22, M1Trans, C1Trans, l12, pt3d3, pt3d4);
+                if (ok1 && !checkTriangulatedDepth(CM, CN, pt3d1, pt3d2, idl11, idl21, line_range1, line_range2))
+                    continue;
+                if (ok2 && !checkTriangulatedDepth(CM, CN, pt3d3, pt3d4, idl12, idl22, line_range1, line_range2))
+                    continue;
 
                 if (indl2 == 0)
                 {
@@ -576,25 +630,25 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
         if (0)
         {
 
-            float *m11 = lm + match_line_.row(i).at<ushort>(0, 0) * 7;
+            float *m11 = lm + match_line_.row(i).at<int>(0, 0) * 7;
             junc_cell.at<float>(0, 0) = m11[0];
             junc_cell.at<float>(0, 1) = m11[1];
             junc_cell.at<float>(0, 2) = m11[2];
             junc_cell.at<float>(0, 3) = m11[3];
 
-            float *m21 = ln + match_line_.row(i).at<ushort>(0, 1) * 7;
+            float *m21 = ln + match_line_.row(i).at<int>(0, 1) * 7;
             junc_cell.at<float>(0, 4) = m21[0];
             junc_cell.at<float>(0, 5) = m21[1];
             junc_cell.at<float>(0, 6) = m21[2];
             junc_cell.at<float>(0, 7) = m21[3];
 
-            float *m12 = lm + match_line_.row(i).at<ushort>(0, 2) * 7;
+            float *m12 = lm + match_line_.row(i).at<int>(0, 2) * 7;
             junc_cell.at<float>(0, 8) = m12[0];
             junc_cell.at<float>(0, 9) = m12[1];
             junc_cell.at<float>(0, 10) = m12[2];
             junc_cell.at<float>(0, 11) = m12[3];
 
-            float *m22 = ln + match_line_.row(i).at<ushort>(0, 3) * 7;
+            float *m22 = ln + match_line_.row(i).at<int>(0, 3) * 7;
             junc_cell.at<float>(0, 12) = m22[0];
             junc_cell.at<float>(0, 13) = m22[1];
             junc_cell.at<float>(0, 14) = m22[2];
@@ -627,13 +681,12 @@ void findHomography(float *inter_range, float *lpsm, int lpsm_size, float *lpsn,
     match_plane_new.copyTo(match_plane);
     match_line_new.copyTo(plane_line);
 
-    // write2txt((float*)lines_junc.data, lines_junc.rows, lines_junc.cols, std::to_string(index) + ".junc");
 }
 
 void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *ln, cv::Mat lmrange, cv::Mat CM_Mf,
                       cv::Mat CN_Mf, cv::Mat Ae_Mf, cv::Mat F_Mf, float *M1Trans, float *C1Trans, int imr, int imc,
                       cv::Mat &match_H, cv::Mat &match_plane, cv::Mat &plane_line, float error_max, float max_ang,
-                      int index)
+                      int index, const float *line_range2)
 {
 
     cv::Mat M_ = CM_Mf.reshape(0, 3);
@@ -675,7 +728,7 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
     float best_H[9];
 
     float vv[4];
-    float l_e1[3], l_e2[3], l_int_e1[3], l_int_e2[3];
+    float l11_e1[3], l11_e2[3], l12_e1[3], l12_e2[3], l_int_e1[3], l_int_e2[3];
 
     cv::Mat match_H_;
     cv::Mat match_H_row(1, 11, CV_32FC1);
@@ -687,8 +740,8 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
     cv::Mat match_plane_new;
 
     cv::Mat match_line_;
-    cv::Mat match_line_row(1, 4, CV_16UC1);
-    ushort *match_line_row_ptr = (ushort *)match_line_row.data;
+    cv::Mat match_line_row(1, 4, CV_32SC1);
+    int *match_line_row_ptr = (int *)match_line_row.data;
     cv::Mat match_line_new;
 
     cv::Mat match_score_;
@@ -719,6 +772,8 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
     int lid2;
     float midpt[2];
     float *lmrange_ptr = (float *)lmrange.data;
+    std::vector<int> seenInSearch(ppl2.rows, 0);
+    int searchId = 0;
 
     for (int i = 0; i < ppl1.rows; i++)
     {
@@ -727,6 +782,17 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
 
         l11 = lm + idl11 * 7;
         l12 = lm + idl12 * 7;
+
+        lineCross(l11, l11f);
+        p1[0] = l11[0]; p1[1] = l11[1]; p1[2] = 1;
+        p2[0] = l11[2]; p2[1] = l11[3]; p2[2] = 1;
+        mult_3_3_3(F, p1, l11_e1);
+        mult_3_3_3(F, p2, l11_e2);
+
+        p1[0] = l12[0]; p1[1] = l12[1]; p1[2] = 1;
+        p2[0] = l12[2]; p2[1] = l12[3]; p2[2] = 1;
+        mult_3_3_3(F, p1, l12_e1);
+        mult_3_3_3(F, p2, l12_e2);
 
         itpm[0] = (ppl1.at<float>(i, 2) + ppl1.at<float>(i, 4)) / 2;
         itpm[1] = (ppl1.at<float>(i, 3) + ppl1.at<float>(i, 5)) / 2;
@@ -744,10 +810,11 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
         depthRange((float *)C.data, CM, CN, itpm, principal_r, mindepth, maxdepth, x1, y1, x2, y2);
 
         // obtain breshman points
-        Bresenham(x1, y1, x2, y2, xx, yy);
+        boundedSearchPixels(x1, y1, x2, y2, imc, imr, 0, xx, yy);
 
         bestID = -1;
         best_ang = 999;
+        ++searchId;
 
         for (int mm = 0; mm < xx.size(); mm++)
         {
@@ -759,8 +826,9 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
 
             lid2 = plMap[sy * imc + sx] - 1;
 
-            if (lid2 < 0)
+            if (lid2 < 0 || lid2 >= ppl2.rows || seenInSearch[lid2] == searchId)
                 continue;
+            seenInSearch[lid2] = searchId;
 
             idl21 = ppl2.at<float>(lid2, 0);
             idl22 = ppl2.at<float>(lid2, 1);
@@ -772,23 +840,11 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
             // cross line
             lineCross(l21, l21f);
             lineCross(l22, l22f);
-            lineCross(l11, l11f);
 
             // further check the epipolar geometry
             // first line
-            p1[0] = l11[0];
-            p1[1] = l11[1];
-            p1[2] = 1;
-
-            p2[0] = l11[2];
-            p2[1] = l11[3];
-            p2[2] = 1;
-
-            mult_3_3_3(F, p1, l_e1);
-            mult_3_3_3(F, p2, l_e2);
-
-            cross_v3(l_e1, l21f, l_int_e1);
-            cross_v3(l_e2, l21f, l_int_e2);
+            cross_v3(l11_e1, l21f, l_int_e1);
+            cross_v3(l11_e2, l21f, l_int_e2);
 
             norm_by_v3(l_int_e1);
             norm_by_v3(l_int_e2);
@@ -797,19 +853,8 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
                 continue;
 
             // second line
-            p1[0] = l12[0];
-            p1[1] = l12[1];
-            p1[2] = 1;
-
-            p2[0] = l12[2];
-            p2[1] = l12[3];
-            p2[2] = 1;
-
-            mult_3_3_3(F, p1, l_e1);
-            mult_3_3_3(F, p2, l_e2);
-
-            cross_v3(l_e1, l22f, l_int_e1);
-            cross_v3(l_e2, l22f, l_int_e2);
+            cross_v3(l12_e1, l22f, l_int_e1);
+            cross_v3(l12_e2, l22f, l_int_e2);
 
             norm_by_v3(l_int_e1);
             norm_by_v3(l_int_e2);
@@ -822,8 +867,12 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
             obtainH((float *)A.data, (float *)e.data, l11, l11f, l12, l21f, l22f, M_3_3, b_3, H_3_3, indl2);
 
             // revise0322: reconstruct 3d line and check plane
-            tringulate3Dline(CN, l21, M1Trans, C1Trans, l11, pt3d1, pt3d2);
-            tringulate3Dline(CN, l22, M1Trans, C1Trans, l12, pt3d3, pt3d4);
+            const bool ok1 = tringulate3Dline(CN, l21, M1Trans, C1Trans, l11, pt3d1, pt3d2);
+            const bool ok2 = tringulate3Dline(CN, l22, M1Trans, C1Trans, l12, pt3d3, pt3d4);
+            if (ok1 && !checkTriangulatedDepth(CM, CN, pt3d1, pt3d2, idl11, idl21, lmrange_ptr, line_range2))
+                continue;
+            if (ok2 && !checkTriangulatedDepth(CM, CN, pt3d3, pt3d4, idl12, idl22, lmrange_ptr, line_range2))
+                continue;
 
             if (indl2 == 0)
             {
@@ -958,28 +1007,28 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
         match_line_new.push_back(match_line_.row(i).clone());
 
         // store
-        if (1)
+        if (0)
         {
 
-            float *m11 = lm + match_line_.row(i).at<ushort>(0, 0) * 7;
+            float *m11 = lm + match_line_.row(i).at<int>(0, 0) * 7;
             junc_cell.at<float>(0, 0) = m11[0];
             junc_cell.at<float>(0, 1) = m11[1];
             junc_cell.at<float>(0, 2) = m11[2];
             junc_cell.at<float>(0, 3) = m11[3];
 
-            float *m21 = ln + match_line_.row(i).at<ushort>(0, 1) * 7;
+            float *m21 = ln + match_line_.row(i).at<int>(0, 1) * 7;
             junc_cell.at<float>(0, 4) = m21[0];
             junc_cell.at<float>(0, 5) = m21[1];
             junc_cell.at<float>(0, 6) = m21[2];
             junc_cell.at<float>(0, 7) = m21[3];
 
-            float *m12 = lm + match_line_.row(i).at<ushort>(0, 2) * 7;
+            float *m12 = lm + match_line_.row(i).at<int>(0, 2) * 7;
             junc_cell.at<float>(0, 8) = m12[0];
             junc_cell.at<float>(0, 9) = m12[1];
             junc_cell.at<float>(0, 10) = m12[2];
             junc_cell.at<float>(0, 11) = m12[3];
 
-            float *m22 = ln + match_line_.row(i).at<ushort>(0, 3) * 7;
+            float *m22 = ln + match_line_.row(i).at<int>(0, 3) * 7;
             junc_cell.at<float>(0, 12) = m22[0];
             junc_cell.at<float>(0, 13) = m22[1];
             junc_cell.at<float>(0, 14) = m22[2];
@@ -1012,5 +1061,4 @@ void findPLHomography(cv::Mat ppl1, cv::Mat ppl2, int *plMap, float *lm, float *
     match_plane_new.copyTo(match_plane);
     match_line_new.copyTo(plane_line);
 
-    // write2txt((float*)lines_junc.data, lines_junc.rows, lines_junc.cols, std::to_string(index) + ".parr");
 }

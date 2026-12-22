@@ -1,6 +1,5 @@
 #include "line_detector/ag3line/RegManager.h"
 
-
 RegManager::RegManager(int m,int n)
 {
 	reg = (cv::Point3i *) calloc( (size_t) (m+n), sizeof(cv::Point) );
@@ -15,7 +14,6 @@ RegManager::RegManager(int m,int n)
 	s_y2 = 0;
 	s_y = 0;
 }
-
 
 RegManager::~RegManager(void)
 {
@@ -79,21 +77,6 @@ int RegManager:: splitTheReg()
 	}
 	counter=ed4-ed3+ed2-ed1;
 	return 1;
-}
-
-bool RegManager::satisfyGradAligned(int anchorsize,int idx,float dis_2)
-{
-	float mindis;
-	for(j= 0;j<anchorsize;j++)
-	{
-		if(( rectreg[idx].y-anchorreg[j].y)*(rectreg[idx].y-anchorreg[j].y)+
-			(rectreg[idx].x-anchorreg[j].x)*(rectreg[idx].x-anchorreg[j].x)<=dis_2)
-			return true;
-	}
-
-	
-	
-	return false;
 }
 
 void RegManager::revise_sumxy(float x, float y)

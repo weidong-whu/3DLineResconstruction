@@ -1,4 +1,7 @@
 #include "nfa.h"
+#include <cmath>
+#include <limits>
+#include <vector>
 
 /** ln(10) */
 #ifndef M_LN10
@@ -179,16 +182,30 @@ static float log_gamma_windschitl(float x)
     of the terms are neglected based on a bound to the printf obtained
     (an printf of 10% in the result is accepted).
  */
+static const std::vector<float>& getInvTable()
+{
+    static const std::vector<float> table = [] {
+        std::vector<float> t(TABSIZE, 0.0f);
+        for (int i = 1; i < TABSIZE; ++i)
+            t[i] = 1.0f / static_cast<float>(i);
+        return t;
+    }();
+    return table;
+}
+
 float nfa(int n, int k, float p, float logNT)
 {
-    static float inv[TABSIZE]; /* table to keep computed inverse values */
+    const std::vector<float>& inv = getInvTable(); /* read-only precomputed inverse values */
     float tolerance = 0.1;     /* an printf of 10% in the result is accepted */
     float log1term, term, bin_term, mult_term, bin_tail, err, p_term;
     int i;
 
     /* check Parameters */
-    if (n < 0 || k < 0 || k > n || p <= 0.0 || p >= 1.0)
-        printf("nfa: wrong n, k or p values.");
+    if (n < 0 || k < 0 || k > n || !std::isfinite(p) || p <= 0.0f || p >= 1.0f)
+    {
+        fprintf(stderr, "nfa: invalid n=%d k=%d p=%g\n", n, k, p);
+        return -std::numeric_limits<float>::infinity();
+    }
 
     /* trivial cases */
     if (n == 0 || k == 0)
@@ -238,7 +255,7 @@ float nfa(int n, int k, float p, float logNT)
            p/(1-p) is computed only once and stored in 'p_term'.
          */
         bin_term =
-            (float)(n - i + 1) * (i < TABSIZE ? (inv[i] != 0.0 ? inv[i] : (inv[i] = 1.0 / (float)i)) : 1.0 / (float)i);
+            (float)(n - i + 1) * (i < TABSIZE ? inv[i] : 1.0f / (float)i);
 
         mult_term = bin_term * p_term;
         term *= mult_term;

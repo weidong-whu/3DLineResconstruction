@@ -54,7 +54,9 @@ the use of this software, even if advised of the possibility of such damage.
 #include "opencv2/core/utility.hpp"
 #include <array>
 
+#ifndef M_PI
 #define M_PI 3.141592654
+#endif
 struct Pixel{
 	unsigned int x;//X coordinate
 	unsigned int y;//Y coordinate

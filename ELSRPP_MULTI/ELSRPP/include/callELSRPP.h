@@ -8,4 +8,5 @@
 #include "BasicMath.h"
 #include "LineCluster.h"
 
-void elsrpp(SfMManager* sfm, MatchManager* match, std::string lineType, int maxwidth, int maxLineNum);
+void elsrpp(SfMManager* sfm, MatchManager* match, std::string lineType, int maxwidth, int maxLineNum,
+            int topK = 1, int numThreads = 0);

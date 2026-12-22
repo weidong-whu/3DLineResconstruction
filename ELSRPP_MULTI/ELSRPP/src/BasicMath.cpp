@@ -1,6 +1,7 @@
 #pragma once
 #include "BasicMath.h"
 #include "Parameters.h"
+#include <cmath>
 #include <iostream>
 #include <math.h>
 #include <vector>
@@ -87,51 +88,26 @@ float point_2_line_dis(float *pt, float *linef)
 
 bool twoLines_intersec(float *pt1, float *pt2, float *tl1, float *tl2, float intersecratio)
 {
-    bool dottl_p1, dottl_p2, dotp_tl1, dotp_tl2;
-
-    dottl_p1 = dot_v2(tl1[0] - pt1[0], tl1[1] - pt1[1], tl2[0] - pt1[0], tl2[1] - pt1[1]) <= 0;
-    dottl_p2 = dot_v2(tl1[0] - pt2[0], tl1[1] - pt2[1], tl2[0] - pt2[0], tl2[1] - pt2[1]) <= 0;
-    dotp_tl1 = dot_v2(pt1[0] - tl1[0], pt1[1] - tl1[1], pt2[0] - tl1[0], pt2[1] - tl1[1]) <= 0;
-    dotp_tl2 = dot_v2(pt1[0] - tl2[0], pt1[1] - tl2[1], pt2[0] - tl2[0], pt2[1] - tl2[1]) <= 0;
-
-    if (!(dottl_p1 || dottl_p2 || dotp_tl1 || dotp_tl2))
+    const float dx = pt2[0] - pt1[0];
+    const float dy = pt2[1] - pt1[1];
+    const float len1 = std::sqrt(dx * dx + dy * dy);
+    const float tx = tl2[0] - tl1[0];
+    const float ty = tl2[1] - tl1[1];
+    const float len2 = std::sqrt(tx * tx + ty * ty);
+    if (!(len1 > 1e-6f) || !(len2 > 1e-6f) || !std::isfinite(len1) || !std::isfinite(len2))
         return false;
 
-    if ((dottl_p1 && dottl_p2) || (dotp_tl1 && dotp_tl2))
-        return true;
+    const float ux = dx / len1;
+    const float uy = dy / len1;
+    const float t1 = (tl1[0] - pt1[0]) * ux + (tl1[1] - pt1[1]) * uy;
+    const float t2 = (tl2[0] - pt1[0]) * ux + (tl2[1] - pt1[1]) * uy;
+    if (!std::isfinite(t1) || !std::isfinite(t2))
+        return false;
 
-    // pt1 is included
-    if (dottl_p1)
-    {
-        float t_len;
-        float l1_len = sqrt((pt1[0] - pt2[0]) * (pt1[0] - pt2[0]) + (pt1[1] - pt2[1]) * (pt1[1] - pt2[1]));
-        float l2_len = sqrt((tl1[0] - tl2[0]) * (tl1[0] - tl2[0]) + (tl1[1] - tl2[1]) * (tl1[1] - tl2[1]));
-        t_len = sqrt((pt1[0] - tl2[0]) * (pt1[0] - tl2[0]) + (pt1[1] - tl2[1]) * (pt1[1] - tl2[1]));
-
-        if (t_len / l1_len < intersecratio && t_len / l2_len < intersecratio)
-            return 0;
-    }
-
-    if (dottl_p2)
-    {
-        float t_len;
-        float l1_len = sqrt((pt1[0] - pt2[0]) * (pt1[0] - pt2[0]) + (pt1[1] - pt2[1]) * (pt1[1] - pt2[1]));
-        float l2_len = sqrt((tl1[0] - tl2[0]) * (tl1[0] - tl2[0]) + (tl1[1] - tl2[1]) * (tl1[1] - tl2[1]));
-
-        t_len = sqrt((pt2[0] - tl1[0]) * (pt2[0] - tl1[0]) + (pt2[1] - tl1[1]) * (pt2[1] - tl1[1]));
-
-        if (t_len / l1_len < intersecratio && t_len / l2_len < intersecratio)
-            return 0;
-    }
-
-    return true;
-}
-
-void mult_3_3_1(float *o, float *e, float *res_3_1)
-{
-    res_3_1[0] = e[0] * o[0] + e[1] * o[1] + e[2] * o[2];
-    res_3_1[1] = e[0] * o[3] + e[1] * o[4] + e[2] * o[5];
-    res_3_1[2] = e[0] * o[6] + e[1] * o[7] + e[2] * o[8];
+    const float lo = std::max(0.0f, std::min(t1, t2));
+    const float hi = std::min(len1, std::max(t1, t2));
+    const float overlap = hi - lo;
+    return overlap > 0.0f && (overlap / len1 >= intersecratio || overlap / len2 >= intersecratio);
 }
 
 void mult_3_4_4(float *CM, float *x, float *res_3_1)
@@ -179,35 +155,9 @@ void mult_3_3_3(float *o, float *e, float *res_3_1)
     res_3_1[2] = e[0] * o[6] + e[1] * o[7] + e[2] * o[8];
 }
 
-void M_divide_b(float *M, float *b, float *v)
-{
-    v[0] = -(M[1] * M[5] * b[2] - M[2] * M[4] * b[2] - M[1] * M[8] * b[1] + M[2] * M[7] * b[1] + M[4] * M[8] * b[0] -
-             M[5] * M[7] * b[0]) /
-           (M[0] * M[4] * M[8] - M[0] * M[5] * M[7] - M[1] * M[3] * M[8] + M[1] * M[5] * M[6] + M[2] * M[3] * M[7] -
-            M[2] * M[4] * M[6]);
-
-    v[1] = (M[0] * M[5] * b[2] - M[2] * M[3] * b[2] - M[0] * M[8] * b[1] + M[2] * M[6] * b[1] + M[3] * M[8] * b[0] -
-            M[5] * M[6] * b[0]) /
-           (M[0] * M[4] * M[8] - M[0] * M[5] * M[7] - M[1] * M[3] * M[8] + M[1] * M[5] * M[6] + M[2] * M[3] * M[7] -
-            M[2] * M[4] * M[6]);
-
-    v[2] = -(M[0] * M[4] * b[2] - M[1] * M[3] * b[2] - M[0] * M[7] * b[1] + M[1] * M[6] * b[1] + M[3] * M[7] * b[0] -
-             M[4] * M[6] * b[0]) /
-           (M[0] * M[4] * M[8] - M[0] * M[5] * M[7] - M[1] * M[3] * M[8] + M[1] * M[5] * M[6] + M[2] * M[3] * M[7] -
-            M[2] * M[4] * M[6]);
-}
-
 float dot_v3(float *v1, float *v2)
 {
     return v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
-}
-
-void norm_by_v4(float *v4)
-{
-    v4[0] = v4[0] / v4[3];
-    v4[1] = v4[1] / v4[3];
-    v4[2] = v4[2] / v4[3];
-    v4[3] = 1;
 }
 
 void norm_by_v3(float *v)
@@ -408,11 +358,6 @@ float min_2(float a, float b)
         return a;
 }
 
-float max_4(float a, float b, float c, float d)
-{
-    return max_2(max_2(a, b), max_2(c, d));
-}
-
 void line2_spaceplane(float *l, float *cam, float *plane)
 {
     plane[0] = cam[0] * l[0] + cam[4] * l[1] + cam[8] * l[2];
@@ -465,25 +410,31 @@ bool tringulate3Dline(float *cam2, float *line2, float *M1, float *C1, float *li
     line2_spaceplane(lf2, cam2, plane);
 
     float ray[3];
+    const float num = plane[0] * C1[0] + plane[1] * C1[1] + plane[2] * C1[2] + plane[3];
 
     // ray1
     solverAxb(M1, lpt1, ray);
 
-    if (0)
+    if (1)
     {
         float sina = vectorPlaneSin_cpu(ray, plane);
         if (sina < LINE_plane_sin_min)
             return false;
     }
 
-    // ray and plane intersection
-    float planePoint[3] = {0, 0, -plane[3] / plane[2]};
-    rayInterPlane(ray, C1, plane, planePoint, pt3d1);
+    // ray and plane intersection (avoid dividing by plane[2] when plane is near vertical)
+    const float denom1 = dot_v3(ray, plane);
+    if (!std::isfinite(denom1) || std::abs(denom1) < 1e-12f)
+        return false;
+    const float t1 = num / denom1;
+    pt3d1[0] = C1[0] - ray[0] * t1;
+    pt3d1[1] = C1[1] - ray[1] * t1;
+    pt3d1[2] = C1[2] - ray[2] * t1;
 
     // ray2
     solverAxb(M1, lpt2, ray);
 
-    if (0)
+    if (1)
     {
         float sina = vectorPlaneSin_cpu(ray, plane);
         if (sina < LINE_plane_sin_min)
@@ -491,7 +442,27 @@ bool tringulate3Dline(float *cam2, float *line2, float *M1, float *C1, float *li
     }
 
     // ray and plane intersection
-    rayInterPlane(ray, C1, plane, planePoint, pt3d2);
+    const float denom2 = dot_v3(ray, plane);
+    if (!std::isfinite(denom2) || std::abs(denom2) < 1e-12f)
+        return false;
+    const float t2 = num / denom2;
+    pt3d2[0] = C1[0] - ray[0] * t2;
+    pt3d2[1] = C1[1] - ray[1] * t2;
+    pt3d2[2] = C1[2] - ray[2] * t2;
+
+    for (int k = 0; k < 3; ++k)
+    {
+        if (!std::isfinite(pt3d1[k]) || !std::isfinite(pt3d2[k]))
+            return false;
+    }
+
+    const float z1_c1 = M1[2] * (pt3d1[0] - C1[0]) + M1[5] * (pt3d1[1] - C1[1]) + M1[8] * (pt3d1[2] - C1[2]);
+    const float z2_c1 = M1[2] * (pt3d2[0] - C1[0]) + M1[5] * (pt3d2[1] - C1[1]) + M1[8] * (pt3d2[2] - C1[2]);
+    const float z1_c2 = cam2[8] * pt3d1[0] + cam2[9] * pt3d1[1] + cam2[10] * pt3d1[2] + cam2[11];
+    const float z2_c2 = cam2[8] * pt3d2[0] + cam2[9] * pt3d2[1] + cam2[10] * pt3d2[2] + cam2[11];
+    if (!std::isfinite(z1_c1) || !std::isfinite(z2_c1) || !std::isfinite(z1_c2) || !std::isfinite(z2_c2) ||
+        z1_c1 <= 1e-4f || z2_c1 <= 1e-4f || z1_c2 <= 1e-4f || z2_c2 <= 1e-4f)
+        return false;
     return true;
 }
 
@@ -551,78 +522,6 @@ void solverAxb(const float M[9], const float itp[2], float pv[3])
 }
 
 // Function Definitions
-void solverAxb3(const float A[9], const float b[3], float x[3])
-{
-    float b_A[9];
-    float a21;
-    float maxval;
-    int r1;
-    int r2;
-    int r3;
-    for (r1 = 0; r1 < 9; r1++)
-    {
-        b_A[r1] = A[r1];
-    }
-    r1 = 0;
-    r2 = 1;
-    r3 = 2;
-    maxval = std::abs(A[0]);
-    a21 = std::abs(A[1]);
-    if (a21 > maxval)
-    {
-        maxval = a21;
-        r1 = 1;
-        r2 = 0;
-    }
-    if (std::abs(A[2]) > maxval)
-    {
-        r1 = 2;
-        r2 = 1;
-        r3 = 0;
-    }
-    b_A[r2] = A[r2] / A[r1];
-    b_A[r3] /= b_A[r1];
-    b_A[r2 + 3] -= b_A[r2] * b_A[r1 + 3];
-    b_A[r3 + 3] -= b_A[r3] * b_A[r1 + 3];
-    b_A[r2 + 6] -= b_A[r2] * b_A[r1 + 6];
-    b_A[r3 + 6] -= b_A[r3] * b_A[r1 + 6];
-    if (std::abs(b_A[r3 + 3]) > std::abs(b_A[r2 + 3]))
-    {
-        int rtemp;
-        rtemp = r2;
-        r2 = r3;
-        r3 = rtemp;
-    }
-    b_A[r3 + 3] /= b_A[r2 + 3];
-    b_A[r3 + 6] -= b_A[r3 + 3] * b_A[r2 + 6];
-    x[1] = b[r2] - b[r1] * b_A[r2];
-    x[2] = (b[r3] - b[r1] * b_A[r3]) - x[1] * b_A[r3 + 3];
-    x[2] /= b_A[r3 + 6];
-    x[0] = b[r1] - x[2] * b_A[r1 + 6];
-    x[1] -= x[2] * b_A[r2 + 6];
-    x[1] /= b_A[r2 + 3];
-    x[0] -= x[1] * b_A[r1 + 3];
-    x[0] /= b_A[r1];
-}
-
-float epipolarAngleCos(float *line1, float *line2, float *cam1, float *cam2)
-{
-    // plane1
-    float plane1[4];
-    float lf1[3];
-
-    // plane2
-    float plane2[4];
-    float lf2[3];
-
-    cross_v2(line1, lf1);
-    line2_spaceplane(lf1, cam1, plane1);
-
-    cross_v2(line2, lf2);
-    line2_spaceplane(lf2, cam2, plane2);
-
-    return abs(cos_vec3(plane1, plane2));
-}
 
 // Function to find equation of plane.
 void equation_plane(float x1, float y1, float z1, float x2, float y2, float z2, float x3, float y3, float z3, float *vv)
@@ -640,59 +539,12 @@ void equation_plane(float x1, float y1, float z1, float x2, float y2, float z2, 
     vv[3] = (-vv[0] * x1 - vv[1] * y1 - vv[2] * z1);
 }
 
-float linePlaneSin(float *pt1, float *pt2, float *plane)
-{
-    float v0, v1, v2;
-    v0 = pt1[0] - pt2[0];
-    v1 = pt1[1] - pt2[1];
-    v2 = pt1[2] - pt2[2];
-    float sin_ang = std::abs(plane[0] * v0 + plane[1] * v1 + plane[2] * v2) /
-                    std::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]) /
-                    std::sqrt(v0 * v0 + v1 * v1 + v2 * v2);
-    if (isnan(sin_ang))
-    {
-        printf("%f %f %f\n", v0, v1, v2);
-        getchar();
-    }
-    return sin_ang;
-}
-
 // revise0324 another metod for point 2 line projection
-float projectPt2Plane_dis(float *pt, float *plane)
-{
-    float pt2[3];
-
-    float xo = pt[0];
-    float yo = pt[1];
-    float zo = pt[2];
-
-    float A = plane[0];
-    float B = plane[1];
-    float C = plane[2];
-    float D = plane[3];
-
-    float sum_2 = A * A + B * B + C * C;
-
-    pt2[0] = ((B * B + C * C) * xo - A * (B * yo + C * zo + D)) / sum_2;
-    pt2[1] = ((A * A + C * C) * yo - B * (A * xo + C * zo + D)) / sum_2;
-    pt2[2] = ((A * A + B * B) * zo - C * (A * xo + B * yo + D)) / sum_2;
-
-    return pt3dLength(pt, pt2);
-}
-
-float pt3dLength(float *pt1, float *pt2)
-{
-    float x_ = pt1[0] - pt2[0];
-    float y_ = pt1[1] - pt2[1];
-    float z_ = pt1[2] - pt2[2];
-
-    return sqrt(x_ * x_ + y_ * y_ + z_ * z_);
-}
 
 float point_plane_dis3d(float *pt, float *plane)
 {
     return std::abs(pt[0] * plane[0] + pt[1] * plane[1] + pt[2] * plane[2] + plane[3]) /
-           std::sqrtf(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
+           std::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
 }
 
 float closestPointAlongLine(float *lineFrom, float *line_vec, float *point, float *nearestPoint)
@@ -716,20 +568,3 @@ float closestPointAlongLine(float *lineFrom, float *line_vec, float *point, floa
     return sqrt(diff[0] * diff[0] + diff[1] * diff[1]);
 }
 
-float projectPt2Plane(float *pt, float *plane)
-{
-    float t;
-
-    float x = pt[0];
-    float y = pt[1];
-    float z = pt[2];
-
-    float a = plane[0];
-    float b = plane[1];
-    float c = plane[2];
-    float d = plane[3];
-
-    float dist = (a * x + b * y + c * z + d) / sqrt(a * a + b * b + c * c);
-
-    return std::abs(dist);
-}

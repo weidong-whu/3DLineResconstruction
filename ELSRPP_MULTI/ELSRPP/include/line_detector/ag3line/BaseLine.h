@@ -20,9 +20,6 @@ class BaseLine
 	double get_theta( Point3i *reg, int ed1,int ed2,int ed3,int ed4, double x, double y,
                          double reg_angle, double prec );
 
-	
-
-
 	public:
 	int counter,xsize,ysize,minlength;
 	float xxs[3];
@@ -36,8 +33,6 @@ class BaseLine
 	void initial(int cx,int cy,float pang);
 	void updateAnglePrams(float angle);
 	void updateLinePrams(int x1,int y1);
-	void getLine(Point3i*reg);
-	float pt_line_dis(float xx,float yy);
 	void getlength();
 	void region2line( Point3i *reg, int ed1,int ed2,int ed3,int ed4,
                          double prec);
@@ -46,10 +41,7 @@ class BaseLine
 	bool lengthSatisfy();
 
 	float getAnchorThreshold();
-	void newValidationPixel2(int i);
 	float withinLength(float x, float y);
-	float distance_global(float x, float y);
 	void reverseDir(int cx,int cy);
-	float xy_error(float s_x2, float s_y2, float s_xy, float s_x, float s_y);
 };
 

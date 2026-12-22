@@ -30,21 +30,16 @@
 #endif 
 
 #ifndef LINE_plane_sin_min
-#define LINE_plane_sin_min 0.01750
+#define LINE_plane_sin_min 0.052336
 #endif 
 
+#ifndef LINE_RAY_SIN_MIN
+#define LINE_RAY_SIN_MIN 0.087156
+#endif
+
+#ifndef LINE_MIN_THIRD_PLANE_SIN
+#define LINE_MIN_THIRD_PLANE_SIN 0.034899
+#endif
 
 
-/*
-  One can scale the image by change this threshold.
-  it is set as a large number to avoid scale.
- */
-#ifndef MAX_IMAGE_WIDTH
-#define MAX_IMAGE_WIDTH 60000 //revise0505
-#endif 
-
-
-#ifndef ADAPTIVE_BINS
-#define ADAPTIVE_BINS 25
-#endif 
 

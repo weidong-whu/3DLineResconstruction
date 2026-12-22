@@ -1,12 +1,21 @@
-﻿//
+//
 //  LineCluster.cpp
 //
 //  Created by Alexxxxx on 2024/7/14.
 //
 #include "LineCluster.h"
+#include "LineExport.h"
 #include "BasicMath.h"
+#include "GeomFilter.h"
 #include"Parameters.h"
-
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <iomanip>
+#include <mutex>
 
 cv::Vec3d crossProduct(const cv::Vec3d& v1, const cv::Vec3d& v2) {
 	return v1.cross(v2);
@@ -15,7 +24,6 @@ cv::Vec3d crossProduct(const cv::Vec3d& v1, const cv::Vec3d& v2) {
 double getDist(const cv::Vec3d& point1, const cv::Vec3d& point2) {
 	return cv::norm(point1 - point2);
 }
-
 
 void LineEquation(const cv::Vec3d& V1, const cv::Vec3d& V2, cv::Vec3d& abc) {
 	double x1 = V1[0], y1 = V1[1], z1 = V1[2];
@@ -30,21 +38,6 @@ void LineEquation(const cv::Vec3d& V1, const cv::Vec3d& V2, cv::Vec3d& abc) {
 	}
 }
 
-
-void outObj(std::string filePath, cv::Mat lines) {
-
-	std::ofstream outfile;
-	outfile.open(filePath);
-	//cv::Mat spaceLine;
-	for (int i = 0; i < lines.rows; i++) {
-		outfile << "v " << lines.at<float>(i, 0) << " " << lines.at<float>(i, 1) << " " << lines.at<float>(i, 2) << "\n";
-		outfile << "v " << lines.at<float>(i, 3) << " " << lines.at<float>(i, 4) << " " << lines.at<float>(i, 5) << "\n";
-	}
-	for (int i = 0; i < lines.rows; i++) {
-		outfile << "l " << i * 2 + 1 << " " << i * 2 + 2 << "\n";
-	}
-	outfile.close();
-}
 
 void line2lineDist(const cv::Mat& l3d, const cv::Mat& cen, const cv::Mat& cen2, cv::Vec3d& O1, cv::Vec3d& O2, double& dist) {
 	
@@ -82,193 +75,15 @@ double calculateAngle(const cv::Vec3d& vec1, const cv::Vec3d& vec2) {
 
 	double normVec1 = cv::norm(vec1);
 	double normVec2 = cv::norm(vec2);
+	if (normVec1 <= 0.0 || normVec2 <= 0.0) {
+		return std::numeric_limits<double>::quiet_NaN();
+	}
 
-	double cosAngle = dotProduct / (normVec1 * normVec2);
+	double cosAngle = std::clamp(dotProduct / (normVec1 * normVec2), -1.0, 1.0);
 
-	double angle = acos(cosAngle);
+	double angle = std::acos(cosAngle);
 
 	return angle;
-}
-
-
-std::vector<std::string> getFiles(const std::filesystem::path& folderPath, const std::string exp) {
-	std::vector<std::string> jpgFiles;
-
-	try {
-		for (const auto& entry : std::filesystem::directory_iterator(folderPath)) {
-			if (entry.is_regular_file() && entry.path().extension() == exp) {
-				jpgFiles.push_back(entry.path().string());
-			}
-		}
-	}
-	catch (const std::filesystem::filesystem_error& e) {
-		std::cerr << "Filesystem error: " << e.what() << std::endl;
-	}
-
-	return jpgFiles;
-}
-
-
-
-int readLinesFromFile(std::string filepath, std::vector<std::string>& allLines) {
-	std::ifstream file(filepath);
-	if (!file.is_open()) {
-		std::cerr << "failed to open: " << filepath << std::endl;
-		return -1;
-	}
-	std::string line;
-	int row = 0;
-	while (std::getline(file, line)) {
-		if (line.empty()) continue;
-		allLines.push_back(line);
-		row++;
-	}
-	file.close();
-	return row;
-}
-
-cv::Mat readMatrixFromFile(const std::string& filePath) {
-
-	std::vector<std::string> lines;
-	int row = readLinesFromFile(filePath, lines);
-	int col = 0;
-	{
-		std::stringstream ss(lines[0]);
-		std::string tmp_s;
-		while (ss >> tmp_s) {
-			col++;
-		}
-	}
-
-	cv::Mat matrix(row, col, CV_32FC1);
-	for (int i = 0; i < row; i++) {
-		int j = 0;
-		std::stringstream ss(lines[i]);
-		std::string tmp_s;
-		while (ss >> tmp_s) {
-			if (j > col) {
-				std::cout << "wrong cols" << std::endl;
-				return cv::Mat();
-			}
-			matrix.at<float>(i, j) = atof(tmp_s.c_str());
-			j++;
-		}
-	}
-
-	return matrix;
-}
-
-cv::Mat readMatrixFromFile(const std::string& filePath, int cols) {
-	std::ifstream file(filePath);
-	if (!file.is_open()) {
-		std::cerr << "�޷����ļ�: " << filePath << std::endl;
-		//return cv::Mat();
-	}
-
-	std::vector<float> data;
-	float value;
-	int numElements = 0;
-
-	while (file >> value) {
-		data.push_back(value);
-		numElements++;
-	}
-	file.close();
-
-	int rows = numElements / cols;
-	
-
-//    cv::Mat matrix(rows, cols, CV_32F, data.data());
-	cv::Mat matrix(rows, cols, CV_32F);
-	int c = 0;
-	for (int row = 0; row < rows; row++) {
-		for (int col = 0; col < cols; col++) {
-			matrix.at<float>(row, col) = data[c];
-			c++;
-		}
-	}
-
-	return matrix;
-}
-
-void readSFM(std::string outfolder, SFM_INFO& sfmInfo, IMG_INFO& imgInfo) {
-	std::vector<std::string> allFiles = getFiles(outfolder, ".P");
-	//    std::vector<cv::Mat> cameras;
-	//    std::vector<cv::Mat> centers;
-	//    std::vector<cv::Mat> lines;
-	imgInfo.cameras.resize(allFiles.size());
-	imgInfo.centers.resize(allFiles.size());
-	imgInfo.lines.resize(allFiles.size());
-	for (int i = 0; i < allFiles.size(); i++) {
-		std::filesystem::path path(allFiles[i]);
-		std::string name = path.stem().string();
-		imgInfo.cameras[atoi(name.c_str())] = readMatrixFromFile(outfolder + "/" + name + ".P");
-
-		//        for(int row=0; row<cameras[atoi(name.c_str())].rows; row++){
-		//            for(int col=0; col<cameras[atoi(name.c_str())].cols; col++){
-		//                std::cout<<cameras[atoi(name.c_str())].at<float>(row,col)<<"  ";
-		//            }
-		//           std::cout<<std::endl;
-		//        }
-
-		imgInfo.centers[atoi(name.c_str())] = readMatrixFromFile(outfolder + "/" + name + ".cen");
-		if (!std::filesystem::exists(outfolder + "/" + name + ".line")) {
-			continue;
-		}
-		imgInfo.lines[atoi(name.c_str())] = readMatrixFromFile(outfolder + "/" + name + ".line");
-	}
-
-	allFiles.clear();
-	allFiles = getFiles(outfolder, ".cam");
-	int matchsize = allFiles.size();
-
-	//    std::vector<cv::Mat> camID; 
-	sfmInfo.camID.resize(matchsize);
-	//    std::vector<cv::Mat> lineID;
-	sfmInfo.lineID.resize(matchsize);
-	//    std::vector<cv::Mat> counters;
-	sfmInfo.counters.resize(matchsize);
-	//    cv::Mat pairID = cv::Mat::zeros(matchsize, 2, CV_32FC1);
-	sfmInfo.pairID = cv::Mat::zeros(matchsize, 2, CV_32FC1);
-
-	for (int i = 0; i < allFiles.size(); i++) {
-		std::filesystem::path path(allFiles[i]);
-		std::string name = path.stem().string();
-
-		sfmInfo.camID[i] = readMatrixFromFile(outfolder + "/" + name + ".cam");
-		sfmInfo.lineID[i] = readMatrixFromFile(outfolder + "/" + name + ".lin");
-		sfmInfo.counters[i] = readMatrixFromFile(outfolder + "/" + name + ".cou");
-
-		sfmInfo.pairID.at<float>(i, 0) = sfmInfo.camID[i].at<float>(0, 0) + 1;
-		sfmInfo.pairID.at<float>(i, 1) = sfmInfo.camID[i].at<float>(0, 1) + 1;
-
-	}
-
-	//    for (int i=0; i<matchsize; i++) {
-	//        std::cout<<pairID.at<float>(i, 0)<<"\t"<<pairID.at<float>(i, 1)<<std::endl;
-	//    }
-	//    std::cout<<std::endl;
-}
-
-
-std::vector<std::string> split(const std::string& str, char delimiter) {
-	std::vector<std::string> tokens;
-	std::string token;
-	for (char ch : str) {
-		if (ch == delimiter) {
-			if (!token.empty()) {
-				tokens.push_back(token);
-				token.clear();
-			}
-		}
-		else {
-			token += ch;
-		}
-	}
-	if (!token.empty()) {
-		tokens.push_back(token);
-	}
-	return tokens;
 }
 
 cv::Mat pt2LineDis(cv::Mat P, cv::Mat A, cv::Mat B) {
@@ -298,7 +113,6 @@ double mvncdf(const Eigen::VectorXd& x, const Eigen::VectorXd& mean, const Eigen
 
 	return p;
 }
-
 
 void triangulate(cv::Mat left_cam, cv::Mat right_cam, cv::Mat left_pts, cv::Mat right_pts, cv::Mat& space_pts) {
 	cv::Mat re_space_pts;
@@ -357,172 +171,191 @@ double medianStds(const cv::Mat& stdArr) {
 	return distmean;
 }
 
-void normalBuild(std::string outfolder, SFM_INFO& sfmInfo, IMG_INFO& imgInfo, ARR_INFO& arrInfo) {
-	std::cout << "Start Norm Build:..." << std::endl;
-	auto start = std::chrono::high_resolution_clock::now();
-
-	cv::Mat imageConnect = cv::Mat::zeros(imgInfo.cameras.size(), imgInfo.cameras.size(), CV_16SC1);
-	for (int i = 0; i < sfmInfo.pairID.rows; i++) {
-		int row = sfmInfo.pairID.at<float>(i, 0) - 1;
-		int col = sfmInfo.pairID.at<float>(i, 1) - 1;
-		imageConnect.at<short>(row, col) = i + 1;
-		imageConnect.at<short>(col, row) = i + 1;
+namespace {
+inline cv::Vec3f triangulatePointFast(const cv::Matx34d& P1, const cv::Matx34d& P2, float x1, float y1, float x2, float y2) {
+	Eigen::Matrix4d A;
+	for (int c = 0; c < 4; ++c) {
+		A(0, c) = static_cast<double>(x1) * P1(2, c) - P1(0, c);
+		A(1, c) = static_cast<double>(y1) * P1(2, c) - P1(1, c);
+		A(2, c) = static_cast<double>(x2) * P2(2, c) - P2(0, c);
+		A(3, c) = static_cast<double>(y2) * P2(2, c) - P2(1, c);
 	}
-
-	arrInfo.meanArr = cv::Mat::zeros(sfmInfo.pairID.rows, imgInfo.cameras.size(), CV_32FC3);
-	arrInfo.stdArr = cv::Mat::zeros(sfmInfo.pairID.rows, imgInfo.cameras.size(), CV_32FC3);
-	cv::Mat counterArr = cv::Mat::zeros(sfmInfo.pairID.rows, imgInfo.cameras.size(), CV_32FC1);
-
-	std::vector<std::string> allLinesFromMP;
-	int allPtsCount = readLinesFromFile(outfolder + "\\multiPoints.txt", allLinesFromMP);
-	for (int i = 0; i < allPtsCount; i++) {
-		std::vector<std::string> sLine = split(allLinesFromMP[i], ',');
-		if (sLine.size() < 3) continue;
-		cv::Mat subpoints = cv::Mat(sLine.size(), 3, CV_32FC1);
-		for (int j = 0; j < sLine.size(); j++) {
-			std::stringstream ss(sLine[j]);
-			std::string tmp_s;
-			ss >> tmp_s; subpoints.at<float>(j, 0) = atof(tmp_s.c_str());
-			ss >> tmp_s; subpoints.at<float>(j, 1) = atof(tmp_s.c_str());
-			ss >> tmp_s; subpoints.at<float>(j, 2) = atof(tmp_s.c_str());
-		}
-
-		for (int indx_i = 0; indx_i < subpoints.rows; indx_i++) {
-			int idi = subpoints.at<float>(indx_i, 0);
-			for (int indx_j = indx_i + 1; indx_j < sLine.size(); indx_j++) {
-				int idj = subpoints.at<float>(indx_j, 0);
-				int pairID = imageConnect.at<short>(idi, idj) - 1;
-				if (pairID == -1) continue;
-
-				auto cam1 = imgInfo.cameras[idi];
-				auto cam2 = imgInfo.cameras[idj];
-
-				cv::Mat re_space_pts;
-				triangulate(cam1, cam2, subpoints.row(indx_i).colRange(1, 3), subpoints.row(indx_j).colRange(1, 3), re_space_pts);
-
-				for (int indx_k = 0; indx_k < sLine.size(); indx_k++) {
-					int idk = subpoints.at<float>(indx_k, 0);
-					if (idi == idk || idj == idk) continue;
-					auto cam3 = imgInfo.cameras[idk];
-					auto cen3 = imgInfo.centers[idk];
-
-					cv::Mat pt3 = (cv::Mat_<float>(3, 1) << subpoints.at<float>(indx_k, 1), subpoints.at<float>(indx_k, 2), 1.0);
-					cv::Mat s_cam3 = cam3.rowRange(0, 3).colRange(0, 3);
-					cv::Mat ray = s_cam3.inv() * pt3;
-
-					cv::Mat pt2l = pt2LineDis(re_space_pts.t(), cen3.t(), cen3.t() + 2 * ray);
-
-					counterArr.at<float>(pairID, idk) = counterArr.at<float>(pairID, idk) + 1;
-
-					double m0, s0;
-					getMeanStd(arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[0], arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[0],
-						counterArr.at<float>(pairID, idk), pt2l.at<float>(0), m0, s0);
-					arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[0] = m0;
-					arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[0] = s0;
-
-					double m1, s1;
-					getMeanStd(arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[1], arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[1],
-						counterArr.at<float>(pairID, idk), pt2l.at<float>(1), m1, s1);
-					arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[1] = m1;
-					arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[1] = s1;
-
-					double m2, s2;
-					getMeanStd(arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[2], arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[2],
-						counterArr.at<float>(pairID, idk), pt2l.at<float>(2), m2, s2);
-					arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[2] = m2;
-					arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[2] = s2;
-				}
-			}
-		}
+	Eigen::JacobiSVD<Eigen::Matrix4d> svd(A, Eigen::ComputeFullV);
+	Eigen::Vector4d X = svd.matrixV().col(3);
+	const double w = X(3);
+	if (std::abs(w) < 1e-15) {
+		return cv::Vec3f(0.0f, 0.0f, 0.0f);
 	}
-	arrInfo.distmean = medianStds(arrInfo.stdArr);
-	std::cout << "distmean = " << arrInfo.distmean << std::endl;
-
-	//saveMat(outfolder + "\\meanArr.m", arrInfo.meanArr);
-	//saveMat(outfolder + "\\stdArr.m", arrInfo.stdArr);
-
-	auto end = std::chrono::high_resolution_clock::now();
-	double duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
-	std::cout << "End Norm Build, time use: " << duration / 1000.0 << "s" << std::endl;
+	return cv::Vec3f(static_cast<float>(X(0) / w), static_cast<float>(X(1) / w), static_cast<float>(X(2) / w));
 }
 
-void normalBuild(std::vector<cv::Mat> multiPoints, SFM_INFO& sfmInfo, IMG_INFO& imgInfo, ARR_INFO& arrInfo) {
+inline cv::Vec3f pt2LineDisVec3f(const cv::Vec3f& P, const cv::Vec3f& A, const cv::Vec3f& B) {
+	const cv::Vec3f AB = B - A;
+	const cv::Vec3f AP = P - A;
+	const double dotAPAB = static_cast<double>(AP[0]) * AB[0] + static_cast<double>(AP[1]) * AB[1] + static_cast<double>(AP[2]) * AB[2];
+	const double dotABAB = static_cast<double>(AB[0]) * AB[0] + static_cast<double>(AB[1]) * AB[1] + static_cast<double>(AB[2]) * AB[2];
+	const float s = static_cast<float>(dotAPAB / dotABAB);
+	const cv::Vec3f projP = A + s * AB;
+	return projP - P;
+}
+
+inline cv::Vec3d pt2LineDisVec3d(const cv::Vec3d& P, const cv::Vec3d& A, const cv::Vec3d& B) {
+	const cv::Vec3d AB = B - A;
+	const cv::Vec3d AP = P - A;
+	const double dotAPAB = AP.dot(AB);
+	const double dotABAB = AB.dot(AB);
+	const cv::Vec3d projP = A + (dotAPAB / dotABAB) * AB;
+	return projP - P;
+}
+
+inline void line2lineDistFast(const cv::Vec3d& P1, const cv::Vec3d& P2, const cv::Vec3d& Q1, const cv::Vec3d& Q2, cv::Vec3d& O1, cv::Vec3d& O2, double& dist) {
+	cv::Vec3d abc1, abc2;
+	LineEquation(P1, P2, abc1);
+	LineEquation(Q1, Q2, abc2);
+
+	const cv::Vec3d v1 = P2 - P1;
+	const cv::Vec3d v2 = Q2 - Q1;
+	const cv::Vec3d v12 = v1.cross(v2);
+
+	const cv::Vec3d n1 = v12.cross(v1);
+	const double D1 = -n1.dot(P1);
+
+	const cv::Vec3d n2 = v12.cross(v2);
+	const double D2 = -n2.dot(Q1);
+
+	const double denom1 = n2.dot(abc1);
+	const double denom2 = n1.dot(abc2);
+	if (!std::isfinite(denom1) || !std::isfinite(denom2) || std::abs(denom1) <= 1e-12 || std::abs(denom2) <= 1e-12) {
+		dist = std::numeric_limits<double>::quiet_NaN();
+		return;
+	}
+
+	const double t1 = -(n2.dot(P1) + D2) / denom1;
+	O1 = P1 + t1 * abc1;
+
+	const double t2 = -(n1.dot(Q1) + D1) / denom2;
+	O2 = Q1 + t2 * abc2;
+
+	dist = cv::norm(O1 - O2);
+}
+
+inline double cameraDepth(const float* P, const cv::Vec3d& X) {
+	return static_cast<double>(P[8]) * X[0] + static_cast<double>(P[9]) * X[1] + static_cast<double>(P[10]) * X[2] + static_cast<double>(P[11]);
+}
+
+inline double cameraDepth(const cv::Mat& P, const cv::Vec3d& X) {
+	return cameraDepth(P.ptr<float>(), X);
+}
+
+inline double sinAngleVecs(const cv::Vec3d& a, const cv::Vec3d& b) {
+	const double na = cv::norm(a);
+	const double nb = cv::norm(b);
+	if (!(na > 1e-12) || !(nb > 1e-12) || !std::isfinite(na) || !std::isfinite(nb)) return 0.0;
+	const double s = cv::norm(a.cross(b)) / (na * nb);
+	return std::isfinite(s) ? std::clamp(s, 0.0, 1.0) : 0.0;
+}
+
+inline bool interpPlaneNormal(const cv::Vec3d& C, const cv::Vec3d& P1, const cv::Vec3d& P2, cv::Vec3d& normal) {
+	return ::interpPlaneNormal(C, P1, P2, normal);
+}
+} // namespace
+
+void normalBuild(const std::vector<cv::Mat>& multiPoints, SFM_INFO& sfmInfo, const IMG_INFO& imgInfo, ARR_INFO& arrInfo) {
 	std::cout << "Start Norm Build:..." << std::endl;
 	auto start = std::chrono::high_resolution_clock::now();
 
-	cv::Mat imageConnect = cv::Mat::zeros(imgInfo.cameras.size(), imgInfo.cameras.size(), CV_16SC1);
+	const int numCams = static_cast<int>(imgInfo.cameras.size());
+	cv::Mat imageConnect = cv::Mat::zeros(numCams, numCams, CV_32SC1);
 	for (int i = 0; i < sfmInfo.pairID.rows; i++) {
 		int row = sfmInfo.pairID.at<float>(i, 0) - 1;
 		int col = sfmInfo.pairID.at<float>(i, 1) - 1;
 		if (row == -1 || col == -1)	continue;
-		imageConnect.at<short>(row, col) = i + 1;
-		imageConnect.at<short>(col, row) = i + 1;
+		imageConnect.at<int>(row, col) = i + 1;
+		imageConnect.at<int>(col, row) = i + 1;
 	}
 
-	arrInfo.meanArr = cv::Mat::zeros(sfmInfo.pairID.rows, imgInfo.cameras.size(), CV_32FC3);
-	arrInfo.stdArr = cv::Mat::zeros(sfmInfo.pairID.rows, imgInfo.cameras.size(), CV_32FC3);
-	cv::Mat counterArr = cv::Mat::zeros(sfmInfo.pairID.rows, imgInfo.cameras.size(), CV_32FC1);
+	arrInfo.meanArr = cv::Mat::zeros(sfmInfo.pairID.rows, numCams, CV_32FC3);
+	arrInfo.stdArr = cv::Mat::zeros(sfmInfo.pairID.rows, numCams, CV_32FC3);
 
-	//std::vector<std::string> allLinesFromMP;
-	//int allPtsCount = readLinesFromFile(outfolder + "\\multiPoints.txt", allLinesFromMP);
-	for (int i = 0; i < multiPoints.size(); i++) {
-		//std::vector<std::string> sLine = split(allLinesFromMP[i], ',');
-		//if (sLine.size() < 3) continue;
+	std::vector<cv::Matx34d> camP(numCams);
+	std::vector<cv::Matx33f> inverseCameras(numCams);
+	std::vector<cv::Vec3f> camCenters(numCams);
+	for (int c = 0; c < numCams; ++c) {
+		const cv::Mat& cam = imgInfo.cameras[c];
+		for (int r = 0; r < 3; ++r)
+			for (int k = 0; k < 4; ++k)
+				camP[c](r, k) = static_cast<double>(cam.at<float>(r, k));
+		cv::Mat invC = cam.colRange(0, 3).inv();
+		for (int r = 0; r < 3; ++r)
+			for (int k = 0; k < 3; ++k)
+				inverseCameras[c](r, k) = invC.at<float>(r, k);
+		const cv::Mat& cen = imgInfo.centers[c];
+		camCenters[c] = cv::Vec3f(cen.at<float>(0, 0), cen.at<float>(0, 1), cen.at<float>(0, 2));
+	}
+
+	struct WelfordStat {
+		uint64_t count = 0;
+		double mean[3] = { 0.0, 0.0, 0.0 };
+		double M2[3] = { 0.0, 0.0, 0.0 };
+	};
+	const size_t totalCells = static_cast<size_t>(sfmInfo.pairID.rows) * static_cast<size_t>(numCams);
+	std::vector<WelfordStat> stats(totalCells);
+	std::array<std::mutex, 256> stripeLocks;
+
+	const int nPts = static_cast<int>(multiPoints.size());
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int i = 0; i < nPts; i++) {
 		if (multiPoints[i].rows < 3) continue;
-		cv::Mat subpoints = multiPoints[i];
-		//for (int j = 0; j < sLine.size(); j++) {
-		//	std::stringstream ss(sLine[j]);
-		//	std::string tmp_s;
-		//	ss >> tmp_s; subpoints.at<float>(j, 0) = atof(tmp_s.c_str());
-		//	ss >> tmp_s; subpoints.at<float>(j, 1) = atof(tmp_s.c_str());
-		//	ss >> tmp_s; subpoints.at<float>(j, 2) = atof(tmp_s.c_str());
-		//}
+		const cv::Mat& subpoints = multiPoints[i];
 
 		for (int indx_i = 0; indx_i < subpoints.rows; indx_i++) {
-			int idi = subpoints.at<float>(indx_i, 0);
+			const int idi = static_cast<int>(subpoints.at<float>(indx_i, 0));
+			const float xi = subpoints.at<float>(indx_i, 1);
+			const float yi = subpoints.at<float>(indx_i, 2);
 			for (int indx_j = indx_i + 1; indx_j < subpoints.rows; indx_j++) {
-				int idj = subpoints.at<float>(indx_j, 0);
-				int pairID = imageConnect.at<short>(idi, idj) - 1;
+				const int idj = static_cast<int>(subpoints.at<float>(indx_j, 0));
+				const int pairID = imageConnect.at<int>(idi, idj) - 1;
 				if (pairID == -1) continue;
 
-				auto cam1 = imgInfo.cameras[idi];
-				auto cam2 = imgInfo.cameras[idj];
-
-				cv::Mat re_space_pts;
-				triangulate(cam1, cam2, subpoints.row(indx_i).colRange(1, 3), subpoints.row(indx_j).colRange(1, 3), re_space_pts);
+				const cv::Vec3f re_pt = triangulatePointFast(
+					camP[idi], camP[idj], xi, yi,
+					subpoints.at<float>(indx_j, 1), subpoints.at<float>(indx_j, 2));
 
 				for (int indx_k = 0; indx_k < subpoints.rows; indx_k++) {
-					int idk = subpoints.at<float>(indx_k, 0);
+					const int idk = static_cast<int>(subpoints.at<float>(indx_k, 0));
 					if (idi == idk || idj == idk) continue;
-					auto cam3 = imgInfo.cameras[idk];
-					auto cen3 = imgInfo.centers[idk];
+					const cv::Vec3f& cen3 = camCenters[idk];
+					const cv::Vec3f pt3(subpoints.at<float>(indx_k, 1), subpoints.at<float>(indx_k, 2), 1.0f);
+					const cv::Vec3f ray = inverseCameras[idk] * pt3;
+					const cv::Vec3f pt2l = pt2LineDisVec3f(re_pt, cen3, cen3 + 2.0f * ray);
+					if (!std::isfinite(pt2l[0]) || !std::isfinite(pt2l[1]) || !std::isfinite(pt2l[2]))
+						continue;
 
-					cv::Mat pt3 = (cv::Mat_<float>(3, 1) << subpoints.at<float>(indx_k, 1), subpoints.at<float>(indx_k, 2), 1.0);
-					cv::Mat s_cam3 = cam3.rowRange(0, 3).colRange(0, 3);
-					cv::Mat ray = s_cam3.inv() * pt3;
-
-					cv::Mat pt2l = pt2LineDis(re_space_pts.t(), cen3.t(), cen3.t() + 2 * ray);
-
-					counterArr.at<float>(pairID, idk) = counterArr.at<float>(pairID, idk) + 1;
-
-					double m0, s0;
-					getMeanStd(arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[0], arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[0],
-						counterArr.at<float>(pairID, idk), pt2l.at<float>(0), m0, s0);
-					arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[0] = m0;
-					arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[0] = s0;
-
-					double m1, s1;
-					getMeanStd(arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[1], arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[1],
-						counterArr.at<float>(pairID, idk), pt2l.at<float>(1), m1, s1);
-					arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[1] = m1;
-					arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[1] = s1;
-
-					double m2, s2;
-					getMeanStd(arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[2], arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[2],
-						counterArr.at<float>(pairID, idk), pt2l.at<float>(2), m2, s2);
-					arrInfo.meanArr.at<cv::Vec3f>(pairID, idk)[2] = m2;
-					arrInfo.stdArr.at<cv::Vec3f>(pairID, idk)[2] = s2;
+					std::lock_guard<std::mutex> guard(stripeLocks[pairID & 255]);
+					WelfordStat& st = stats[static_cast<size_t>(pairID) * static_cast<size_t>(numCams) + static_cast<size_t>(idk)];
+					st.count++;
+					const double invN = 1.0 / static_cast<double>(st.count);
+					for (int d = 0; d < 3; ++d) {
+						const double x = static_cast<double>(pt2l[d]);
+						const double delta = x - st.mean[d];
+						st.mean[d] += delta * invN;
+						const double delta2 = x - st.mean[d];
+						st.M2[d] += delta * delta2;
+					}
 				}
+			}
+		}
+	}
+
+	for (int p = 0; p < sfmInfo.pairID.rows; ++p) {
+		for (int k = 0; k < numCams; ++k) {
+			const WelfordStat& st = stats[static_cast<size_t>(p) * static_cast<size_t>(numCams) + static_cast<size_t>(k)];
+			if (st.count == 0) continue;
+			cv::Vec3f& meanVec = arrInfo.meanArr.at<cv::Vec3f>(p, k);
+			cv::Vec3f& stdVec = arrInfo.stdArr.at<cv::Vec3f>(p, k);
+			for (int d = 0; d < 3; ++d) {
+				meanVec[d] = static_cast<float>(st.mean[d]);
+				stdVec[d] = st.count > 1 ? static_cast<float>(std::sqrt(st.M2[d] / static_cast<double>(st.count - 1))) : 0.0f;
 			}
 		}
 	}
@@ -536,7 +369,6 @@ void normalBuild(std::vector<cv::Mat> multiPoints, SFM_INFO& sfmInfo, IMG_INFO& 
 	double duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
 	std::cout << "End Norm Build, time use: " << duration / 1000.0 << "s" << std::endl;
 }
-
 
 bool tringulate3Dline(
 	float* cam2, float* M2, float* C2, float* line2,
@@ -558,6 +390,7 @@ bool tringulate3Dline(
 	line2_spaceplane(lf2, cam2, plane);
 
 	float ray1[3], ray2[3];
+	const float num = plane[0] * C1[0] + plane[1] * C1[1] + plane[2] * C1[2] + plane[3];
 
 	//ray1
 	solverAxb(M1, lpt1, ray1);
@@ -570,9 +403,14 @@ bool tringulate3Dline(
 			return false;
 	}
 
-	//ray and plane intersection
-	float planePoint[3] = { 0,0,-plane[3] / plane[2] };
-	rayInterPlane(ray1, C1, plane, planePoint, pt3d1);
+	//ray and plane intersection (avoid dividing by plane[2])
+	const float denom1 = dot_v3(ray1, plane);
+	if (!std::isfinite(denom1) || std::abs(denom1) < 1e-12f)
+		return false;
+	const float t1 = num / denom1;
+	pt3d1[0] = C1[0] - ray1[0] * t1;
+	pt3d1[1] = C1[1] - ray1[1] * t1;
+	pt3d1[2] = C1[2] - ray1[2] * t1;
 
 	//ray2
 	solverAxb(M1, lpt2, ray2);
@@ -586,7 +424,26 @@ bool tringulate3Dline(
 	}
 
 	//ray and plane intersection
-	rayInterPlane(ray2, C1, plane, planePoint, pt3d2);
+	const float denom2 = dot_v3(ray2, plane);
+	if (!std::isfinite(denom2) || std::abs(denom2) < 1e-12f)
+		return false;
+	const float t2 = num / denom2;
+	pt3d2[0] = C1[0] - ray2[0] * t2;
+	pt3d2[1] = C1[1] - ray2[1] * t2;
+	pt3d2[2] = C1[2] - ray2[2] * t2;
+
+	for (int k = 0; k < 3; ++k) {
+		if (!std::isfinite(pt3d1[k]) || !std::isfinite(pt3d2[k]))
+			return false;
+	}
+
+	const float z1_c1 = M1[2] * (pt3d1[0] - C1[0]) + M1[5] * (pt3d1[1] - C1[1]) + M1[8] * (pt3d1[2] - C1[2]);
+	const float z2_c1 = M1[2] * (pt3d2[0] - C1[0]) + M1[5] * (pt3d2[1] - C1[1]) + M1[8] * (pt3d2[2] - C1[2]);
+	const float z1_c2 = cam2[8] * pt3d1[0] + cam2[9] * pt3d1[1] + cam2[10] * pt3d1[2] + cam2[11];
+	const float z2_c2 = cam2[8] * pt3d2[0] + cam2[9] * pt3d2[1] + cam2[10] * pt3d2[2] + cam2[11];
+	if (!std::isfinite(z1_c1) || !std::isfinite(z2_c1) || !std::isfinite(z1_c2) || !std::isfinite(z2_c2) ||
+		z1_c1 <= 1e-3f || z2_c1 <= 1e-3f || z1_c2 <= 1e-3f || z2_c2 <= 1e-3f)
+		return false;
 
 	float lineray[3];
 	lineray[0] = pt3d2[0] - pt3d1[0];
@@ -600,7 +457,6 @@ bool tringulate3Dline(
 	if (cos2 < 0)
 		cos2 = -cos2;
 
-
 	// point 2 plane dis
 	float vv[4];
 	equation_plane(C1[0], C1[1], C1[2], C2[0], C2[1], C2[2], pt3d1[0], pt3d1[1], pt3d1[2], vv);
@@ -610,25 +466,26 @@ bool tringulate3Dline(
 
 	*maxcos = max_2(cos1, cos2);
 	*mindis = min_2(p2p1, p2p2);
-
+	if (!std::isfinite(*maxcos) || *maxcos >= 0.9961947f)
+		return false;
 
 	return true;
 
 }
 
-cv::Mat triangulateLine(cv::Mat lineids, cv::Mat camids, std::vector<cv::Mat> cameras, std::vector<cv::Mat> centers, std::vector<cv::Mat> lines) {
-	int camid1 = camids.at<float>(0, 0);
-	int lineid1 = lineids.at<float>(0, 0);
-	cv::Mat line1 = lines[camid1].row(lineid1).colRange(0, 4);
-	cv::Mat cen1 = centers[camid1];
+cv::Mat triangulateLine(const cv::Mat& lineids, const cv::Mat& camids, const std::vector<cv::Mat>& cameras, const std::vector<cv::Mat>& centers, const std::vector<cv::Mat>& lines) {
+	int camid1 = static_cast<int>(camids.at<float>(0, 0));
+	int lineid1 = static_cast<int>(lineids.at<float>(0, 0));
+	const cv::Mat line1 = lines[camid1].row(lineid1).colRange(0, 4);
+	const cv::Mat& cen1 = centers[camid1];
 	cv::Mat Mt1 = cameras[camid1].rowRange(0, 3).colRange(0, 3).t();
 
-	int camid2 = camids.at<float>(0, 1);
-	int lineid2 = lineids.at<float>(0, 1);
-	cv::Mat line2 = lines[camid2].row(lineid2).colRange(0, 4);
-	cv::Mat cen2 = centers[camid2];
+	int camid2 = static_cast<int>(camids.at<float>(0, 1));
+	int lineid2 = static_cast<int>(lineids.at<float>(0, 1));
+	const cv::Mat line2 = lines[camid2].row(lineid2).colRange(0, 4);
+	const cv::Mat& cen2 = centers[camid2];
 	cv::Mat Mt2 = cameras[camid2].rowRange(0, 3).colRange(0, 3).t();
-	cv::Mat cam2 = cameras[camid2];
+	const cv::Mat& cam2 = cameras[camid2];
 
 	float pt3d1[3] = { 0,0,0 };
 	float pt3d2[3] = { 0,0,0 };
@@ -643,23 +500,26 @@ cv::Mat triangulateLine(cv::Mat lineids, cv::Mat camids, std::vector<cv::Mat> ca
 	return l3d;
 }
 
-void adaptiveCluster(IMG_INFO imgInfo, cv::Mat camid, cv::Mat lineid,
-	cv::Mat counters, cv::Mat meanArr, cv::Mat stdArr,
+void adaptiveClusterFast(const IMG_INFO& imgInfo, const std::vector<cv::Matx33f>& camInvs, const std::vector<cv::Vec3d>& camCenters,
+	const cv::Mat& camid, const cv::Mat& lineid, const cv::Mat& counters, const cv::Mat& meanArr, const cv::Mat& stdArr,
 	cv::Mat& lines3D, cv::Mat& clusters, cv::Mat& meaningFulCluster, cv::Mat& scores) {
 	size_t clusterSize = counters.rows;
 	lines3D = cv::Mat::zeros(clusterSize, 9, CV_32FC1);
 	scores = cv::Mat::ones(clusterSize, 1, CV_32FC1) * -999;
-	clusters = cv::Mat::zeros(clusterSize, lineid.cols, CV_32FC1);
+	clusters = cv::Mat::zeros(clusterSize, lineid.cols, CV_8UC1);
 	clusters.colRange(0, 2) = 1.0;
-	cv::Mat ps = cv::Mat::zeros(camid.cols, 1, CV_32FC1);
 
 	meaningFulCluster = cv::Mat();
 	clusters.copyTo(meaningFulCluster);
 
-	cv::Mat subind = cv::Mat::zeros(1, lineid.cols, CV_16SC1);
+	std::vector<float> ps_vector;
+	std::vector<int> subind;
+	std::vector<int> indices;
+	std::vector<float> ps_sort;
+	static const double invSqrt2 = 1.0 / std::sqrt(2.0);
 
-	for (int i = 0; i < clusterSize; i++) {
-		
+	for (int i = 0; i < static_cast<int>(clusterSize); i++) {
+
 		int cc = 0;
 		try
 		{
@@ -669,81 +529,89 @@ void adaptiveCluster(IMG_INFO imgInfo, cv::Mat camid, cv::Mat lineid,
 			cv::Mat mainlineid = lineid.row(i).colRange(0, 2);
 			cv::Mat maincamid = camid.row(i).colRange(0, 2);
 
-			cv::Mat sublineid = lineid.row(i).colRange(2, counter);
-			cv::Mat subcamid = camid.row(i).colRange(2, counter);
+			const int totalCount = static_cast<int>(counter);
+			const float* sublinePtr = lineid.ptr<float>(i) + 2;
+			const float* subcamPtr = camid.ptr<float>(i) + 2;
+			const int subCols = totalCount - 2;
 
 			cv::Mat l3d = triangulateLine(mainlineid, maincamid, imgInfo.cameras, imgInfo.centers, imgInfo.lines);
 
 			l3d.copyTo(lines3D.row(i));
 			if (l3d.at<float>(0, 6) == 0) continue;
-			cv::Mat vec1 = l3d.colRange(0, 3) - l3d.colRange(3, 6);
-			auto len = cv::norm(vec1);
+			const cv::Vec3d P1(l3d.at<float>(0, 0), l3d.at<float>(0, 1), l3d.at<float>(0, 2));
+			const cv::Vec3d P2(l3d.at<float>(0, 3), l3d.at<float>(0, 4), l3d.at<float>(0, 5));
+			const cv::Vec3d vec1 = P1 - P2;
+			const double len = cv::norm(vec1);
+			if (!(len > 0.0) || !std::isfinite(len)) continue;
 
-			
-			for (int j = 0; j < sublineid.cols; j++) {
-				cv::Mat mean3 = meanArr.row(subcamid.at<float>(0, j));
-				cv::Mat std3 = stdArr.row(subcamid.at<float>(0, j));
+			ps_vector.resize(subCols);
+			subind.resize(subCols);
 
-				if (std3.at<float>(0, 0) == 0) continue;
+			for (int j = 0; j < subCols; j++) {
+				const int subCam = static_cast<int>(subcamPtr[j]);
+				const int subLine = static_cast<int>(sublinePtr[j]);
+				const cv::Vec3f& mean3 = meanArr.at<cv::Vec3f>(subCam, 0);
+				const cv::Vec3f& std3 = stdArr.at<cv::Vec3f>(subCam, 0);
 
-				cv::Mat camj = imgInfo.cameras[subcamid.at<float>(0, j)];
-				cv::Mat linej = imgInfo.lines[subcamid.at<float>(0, j)].row(sublineid.at<float>(0, j)).colRange(0, 4);
-				cv::Mat cenj = imgInfo.centers[subcamid.at<float>(0, j)];
+				if (!(std3[0] > 0.0f && std3[1] > 0.0f && std3[2] > 0.0f &&
+					std::isfinite(std3[0]) && std::isfinite(std3[1]) && std::isfinite(std3[2])))
+					continue;
+				if (cameraDepth(imgInfo.cameras[subCam], P1) <= 1e-3 ||
+					cameraDepth(imgInfo.cameras[subCam], P2) <= 1e-3)
+					continue;
 
-				cv::Mat pt1 = (cv::Mat_<float>(3, 1) << linej.at<float>(0, 0), linej.at<float>(0, 1), 1.0);
-				cv::Mat pt2 = (cv::Mat_<float>(3, 1) << linej.at<float>(0, 2), linej.at<float>(0, 3), 1.0);
-				cv::Mat ray1 = camj.rowRange(0, 3).colRange(0, 3).inv() * pt1;
-				cv::Mat ray2 = camj.rowRange(0, 3).colRange(0, 3).inv() * pt2;
+				const float* linePtr = imgInfo.lines[subCam].ptr<float>(subLine);
+				const cv::Vec3d& cenj = camCenters[subCam];
+				const cv::Vec3f ray1f = camInvs[subCam] * cv::Vec3f(linePtr[0], linePtr[1], 1.0f);
+				const cv::Vec3f ray2f = camInvs[subCam] * cv::Vec3f(linePtr[2], linePtr[3], 1.0f);
+				const cv::Vec3d ray1(ray1f[0], ray1f[1], ray1f[2]);
+				const cv::Vec3d ray2(ray2f[0], ray2f[1], ray2f[2]);
 
-				cv::Vec3d O1;
-				cv::Vec3d a2, b2;
-				cv::Vec3d O22;
+				cv::Vec3d O1, a2, b2;
 				double dist;
-				line2lineDist(l3d, cenj, cenj + 10.0 * ray1.t(), O1, a2, dist);
-				line2lineDist(l3d, cenj, cenj + 10.0 * ray2.t(), O1, b2, dist);
-				auto vec2 = a2 - b2;
-				double ang = calculateAngle(vec1, vec2);
-				double maxang = atan(cv::norm(3 * std3) / len);
-				if (ang > maxang || ang < 0) continue;
+				line2lineDistFast(P1, P2, cenj, cenj + 10.0 * ray1, O1, a2, dist);
+				if (!std::isfinite(dist) || cameraDepth(imgInfo.cameras[subCam], a2) <= 1e-3) continue;
+				line2lineDistFast(P1, P2, cenj, cenj + 10.0 * ray2, O1, b2, dist);
+				if (!std::isfinite(dist) || cameraDepth(imgInfo.cameras[subCam], b2) <= 1e-3) continue;
+				const cv::Vec3d vec2 = a2 - b2;
+				const double ang = calculateAngle(vec1, vec2);
+				const double norm3Std = std::sqrt(9.0 * (static_cast<double>(std3[0]) * std3[0] +
+					static_cast<double>(std3[1]) * std3[1] + static_cast<double>(std3[2]) * std3[2]));
+				const double maxang = std::atan(norm3Std / len);
+				if (!std::isfinite(ang) || !std::isfinite(maxang) || maxang <= 0 ||
+					ang > maxang || ang < 0) continue;
 
-				cv::Mat aa2 = (cv::Mat_<float>(1, 3) << a2[0], a2[1], a2[2]);
-				cv::Vec3f err1 = pt2LineDis(aa2, l3d.row(0).colRange(0, 3), l3d.row(0).colRange(3, 6));
-				if (err1[0] > mean3.at<float>(0, 0) + 3 * std3.at<float>(0, 0) || err1[0] < mean3.at<float>(0, 0) - 3 * std3.at<float>(0, 0) ||
-					err1[1] > mean3.at<float>(0, 1) + 3 * std3.at<float>(0, 1) || err1[1] < mean3.at<float>(0, 1) - 3 * std3.at<float>(0, 1) ||
-					err1[2] > mean3.at<float>(0, 2) + 3 * std3.at<float>(0, 2) || err1[2] < mean3.at<float>(0, 2) - 3 * std3.at<float>(0, 2)
-					)continue;
+				const cv::Vec3d err1d = pt2LineDisVec3d(a2, P1, P2);
+				const cv::Vec3f err1(static_cast<float>(err1d[0]), static_cast<float>(err1d[1]), static_cast<float>(err1d[2]));
+				if (err1[0] > mean3[0] + 3 * std3[0] || err1[0] < mean3[0] - 3 * std3[0] ||
+					err1[1] > mean3[1] + 3 * std3[1] || err1[1] < mean3[1] - 3 * std3[1] ||
+					err1[2] > mean3[2] + 3 * std3[2] || err1[2] < mean3[2] - 3 * std3[2])
+					continue;
 
-				cv::Mat bb2 = (cv::Mat_<float>(1, 3) << b2[0], b2[1], b2[2]);
-				cv::Vec3f err2 = pt2LineDis(bb2, l3d.row(0).colRange(0, 3), l3d.row(0).colRange(3, 6));
-				if (err2[0] > mean3.at<float>(0, 0) + 3 * std3.at<float>(0, 0) || err2[0] < mean3.at<float>(0, 0) - 3 * std3.at<float>(0, 0) ||
-					err2[1] > mean3.at<float>(0, 1) + 3 * std3.at<float>(0, 1) || err2[1] < mean3.at<float>(0, 1) - 3 * std3.at<float>(0, 1) ||
-					err2[2] > mean3.at<float>(0, 2) + 3 * std3.at<float>(0, 2) || err2[2] < mean3.at<float>(0, 2) - 3 * std3.at<float>(0, 2)
-					)continue;
+				const cv::Vec3d err2d = pt2LineDisVec3d(b2, P1, P2);
+				const cv::Vec3f err2(static_cast<float>(err2d[0]), static_cast<float>(err2d[1]), static_cast<float>(err2d[2]));
+				if (err2[0] > mean3[0] + 3 * std3[0] || err2[0] < mean3[0] - 3 * std3[0] ||
+					err2[1] > mean3[1] + 3 * std3[1] || err2[1] < mean3[1] - 3 * std3[1] ||
+					err2[2] > mean3[2] + 3 * std3[2] || err2[2] < mean3[2] - 3 * std3[2])
+					continue;
 
-				Eigen::Vector3d err(std::max(std::abs(err1[0]), std::abs(err2[0])),
-					std::max(std::abs(err1[1]), std::abs(err2[1])),
-					std::max(std::abs(err1[2]), std::abs(err2[2])));
+				double p1 = 1.0;
+				for (int d = 0; d < 3; ++d) {
+					const double errMax = std::max(std::abs(static_cast<double>(err1[d])), std::abs(static_cast<double>(err2[d])));
+					const double z = (errMax - static_cast<double>(mean3[d])) / static_cast<double>(std3[d]);
+					p1 *= 0.5 * std::erfc(-z * invSqrt2);
+				}
+				const double p2 = ang / maxang;
+				const double p = p1 * p2;
+				if (!std::isfinite(p)) continue;
+				const float probability = std::clamp(static_cast<float>(p),
+					std::numeric_limits<float>::min(), std::nextafter(1.0f, 0.0f));
 
-				float a = mean3.at<float>(0);
-				float b = mean3.at<float>(1);
-				float c = mean3.at<float>(2);
-				Eigen::Vector3d mean(a, b, c);
-
-				Eigen::Matrix3d std333(3, 3);
-				std333 << std3.at<float>(0) * std3.at<float>(0), 0, 0,
-					0, std3.at<float>(1)* std3.at<float>(1), 0,
-					0, 0, std3.at<float>(2)* std3.at<float>(2);
-
-				double p1 = mvncdf(err, mean, std333);
-				double p2 = ang / maxang;
-				double p = p1 * p2;
-
-				ps.at<float>(cc) = p;
-				clusters.at<float>(i, j + 2) = 1;
-				subind.at<short>(cc) = j;
+				ps_vector[cc] = probability;
+				clusters.at<uchar>(i, j + 2) = 1;
+				subind[cc] = j;
 				cc += 1;
 			}
-
 		}
 		catch (...)
 		{
@@ -752,150 +620,182 @@ void adaptiveCluster(IMG_INFO imgInfo, cv::Mat camid, cv::Mat lineid,
 		}
 
 		if (cc < 2) continue;
-		cv::Mat ps_subset;
-		ps.rowRange(0, cc).copyTo(ps_subset);
 
-		std::vector<float> ps_vector;
-		ps_vector.assign((float*)ps_subset.datastart, (float*)ps_subset.dataend);
-
-		std::vector<int> indices(ps_vector.size());
-		for (int i = 0; i < indices.size(); ++i) {
-			indices[i] = i;
+		indices.resize(cc);
+		for (int k = 0; k < cc; ++k) {
+			indices[k] = k;
 		}
 
 		std::sort(indices.begin(), indices.end(), [&ps_vector](int i1, int i2) {
 			return ps_vector[i1] < ps_vector[i2];
-			});
+		});
 
-	
-		std::vector<float> ps_sort(ps_vector.size());
-		for (int i = 0; i < indices.size(); ++i) {
-			ps_sort[i] = ps_vector[indices[i]];
+		ps_sort.resize(cc);
+		for (int k = 0; k < cc; ++k) {
+			ps_sort[k] = ps_vector[indices[k]];
 		}
 
 		double bestnfa = -999;
 		double logn = 1;
 		int bestj = 1;
-		for (int j = 0; j < ps_sort.size(); j++) {
-			float nfai = nfa(ps_sort.size(), j + 1, ps_sort[j], logn);
+		for (int j = 0; j < cc; j++) {
+			float nfai = nfa(cc, j + 1, ps_sort[j], logn);
 			if (nfai > bestnfa) {
 				bestnfa = nfai;
 				bestj = j;
 			}
 		}
 
-		scores.at<float>(i, 0) = bestnfa;
+		if (!(bestnfa > 0.0)) continue;
 
-		//std::vector<int> select_indices;
+		const cv::Vec3d P1(lines3D.at<float>(i, 0), lines3D.at<float>(i, 1), lines3D.at<float>(i, 2));
+		const cv::Vec3d P2(lines3D.at<float>(i, 3), lines3D.at<float>(i, 4), lines3D.at<float>(i, 5));
+		const int mainCam0 = static_cast<int>(camid.at<float>(i, 0));
+		const int mainCam1 = static_cast<int>(camid.at<float>(i, 1));
+		const float* subcamPtr = camid.ptr<float>(i) + 2;
+		std::vector<cv::Vec3d> selectedSupportCenters;
+		selectedSupportCenters.reserve(bestj + 1);
 		for (int j = 0; j < bestj + 1; j++) {
-			//select_indices.push_back(subind.at<short>(indices[j]) + 2);
-			meaningFulCluster.at<float>(i, subind.at<short>(indices[j]) + 2) = 1;
+			const int subCam = static_cast<int>(subcamPtr[subind[indices[j]]]);
+			if (subCam >= 0 && subCam < static_cast<int>(camCenters.size()))
+				selectedSupportCenters.push_back(camCenters[subCam]);
 		}
+		const int planeTier = planeSupportTier(P1, P2, camCenters[mainCam0], camCenters[mainCam1],
+			selectedSupportCenters, LINE_MIN_THIRD_PLANE_SIN);
+		if (planeTier == 0)
+			continue;
 
+		// Prioritize full >=3-plane candidates over 2-plane outer-edge fallbacks in greedy assignment
+		// so weak 2-plane oblique pairs cannot steal 2D segments from strong 3-plane building tracks.
+		scores.at<float>(i, 0) = (planeTier == 2) ? static_cast<float>(bestnfa) : (0.25f * static_cast<float>(bestnfa));
+
+		for (int j = 0; j < bestj + 1; j++) {
+			meaningFulCluster.at<uchar>(i, subind[indices[j]] + 2) = 1;
+		}
 	}
 }
 
-// Function to concatenate a vector of cv::Mat vertically
-cv::Mat vconcatMats(const std::vector<cv::Mat>& mats) {
-	if (mats.empty()) return cv::Mat();
-	cv::Mat result = mats[0].clone();
-	for (size_t i = 1; i < mats.size(); ++i) {
-		cv::vconcat(result, mats[i], result);
-	}
-	return result;
-}
-
-void greedAssign(std::vector<cv::Mat> lines3D_vec, std::vector<cv::Mat> clusters_vec,
-	std::vector<cv::Mat> meaningFulCluster_vec, std::vector<cv::Mat> scores_vec,
-	SFM_INFO sfmInfo, IMG_INFO imgInfo, SPACE_REC& spaceRec) {
-
-	cv::Mat lines3D;
-	cv::Mat clusters;
-	cv::Mat scores;
-	cv::Mat camid;
-	cv::Mat lineid;
-	cv::Mat counters;
-	cv::Mat meaningFulCluster;
-
-	for (int i = 0; i < scores_vec.size(); i++) {
-		for (int j = 0; j < scores_vec[i].rows; j++) {
-			if (scores_vec[i].at<float>(j) != -999) {
-				lines3D.push_back(lines3D_vec[i].row(j));
-				clusters.push_back(clusters_vec[i].row(j));
-				scores.push_back(scores_vec[i].row(j));
-				camid.push_back(sfmInfo.camID[i].row(j));
-				lineid.push_back(sfmInfo.lineID[i].row(j));
-				counters.push_back(sfmInfo.counters[i].row(j));
-				meaningFulCluster.push_back(meaningFulCluster_vec[i].row(j));
-			}
+void greedAssign(const std::vector<cv::Mat>& lines3D_vec, std::vector<cv::Mat>& clusters_vec,
+	const std::vector<cv::Mat>& meaningFulCluster_vec, std::vector<cv::Mat>& scores_vec,
+	const SFM_INFO& sfmInfo, const IMG_INFO& imgInfo, SPACE_REC& spaceRec) {
+	struct Candidate {
+		int group;
+		int row;
+		float score;
+	};
+	std::vector<Candidate> candidates;
+	for (int group = 0; group < static_cast<int>(scores_vec.size()); ++group) {
+		for (int row = 0; row < scores_vec[group].rows; ++row) {
+			const float score = scores_vec[group].at<float>(row);
+			if (score != -999 && std::isfinite(score))
+				candidates.push_back({ group, row, score });
 		}
 	}
+	std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+		if (a.score != b.score) return a.score > b.score;
+		if (a.group != b.group) return a.group < b.group;
+		return a.row < b.row;
+	});
+	std::cout << "Greedy assignment candidates: " << candidates.size() << std::endl;
 
-	cv::Mat inds;
-	cv::sortIdx(scores, inds, cv::SORT_EVERY_COLUMN + cv::SORT_DESCENDING);
+	std::vector<cv::Mat> used_lines(imgInfo.lines.size());
+	for (size_t camera = 0; camera < imgInfo.lines.size(); ++camera)
+		used_lines[camera] = cv::Mat::zeros(imgInfo.lines[camera].rows, 1, CV_8UC1);
 
-	cv::Mat valids = cv::Mat::zeros(inds.rows, 1, CV_8UC1);
+	std::vector<Candidate> selected;
+	selected.reserve(std::min(candidates.size(), size_t(65536)));
+	for (const Candidate& candidate : candidates) {
+		const int group = candidate.group;
+		const int row = candidate.row;
+		const int count = static_cast<int>(sfmInfo.counters[group].at<float>(row, 0));
+		const cv::Mat membership = meaningFulCluster_vec[group].row(row);
+		const cv::Mat cameras = sfmInfo.camID[group].row(row);
+		const cv::Mat lines = sfmInfo.lineID[group].row(row);
 
-	std::vector<cv::Mat> used_lines; used_lines.resize(imgInfo.lines.size());
-	for (int i = 0; i < imgInfo.lines.size(); i++) {
-		used_lines[i] = cv::Mat::zeros(imgInfo.lines[i].rows, 1, CV_8UC1);
-	}
-
-	for (int i = 0; i < inds.rows; i++) {
-		int cid = inds.at<int>(i);
-		auto nfaIDs = clusters.row(cid);
-		auto subcam = camid.row(cid);
-		auto subline = lineid.row(cid);
-
-		bool isvalid = true;
-
-		for (int j = 0; j < (int)counters.at<float>(cid); j++) {
-			if (nfaIDs.at<float>(j) == 0) continue;
-			if (used_lines[subcam.at<float>(j)].at<uchar>(subline.at<float>(j)) == 1) {
-				isvalid = false;
+		bool available = true;
+		for (int j = 0; j < count; ++j) {
+			if (membership.at<uchar>(j) == 0) continue;
+			const int camera = static_cast<int>(cameras.at<float>(j));
+			const int line = static_cast<int>(lines.at<float>(j));
+			if (camera < 0 || camera >= static_cast<int>(used_lines.size()) ||
+				line < 0 || line >= used_lines[camera].rows ||
+				used_lines[camera].at<uchar>(line) != 0) {
+				available = false;
 				break;
 			}
 		}
-
-		for (int j = 0; j < (int)counters.at<float>(cid); j++) {
-			if (nfaIDs.at<float>(j) == 0) continue;
-			used_lines[subcam.at<float>(j)].at<uchar>(subline.at<float>(j)) = 1;
+		if (!available) continue;
+		for (int j = 0; j < count; ++j) {
+			if (membership.at<uchar>(j) == 0) continue;
+			const int camera = static_cast<int>(cameras.at<float>(j));
+			const int line = static_cast<int>(lines.at<float>(j));
+			used_lines[camera].at<uchar>(line) = 1;
 		}
-		valids.at<uchar>(cid) = isvalid;
+		selected.push_back(candidate);
 	}
+	std::cout << "Greedy assignment selected: " << selected.size() << std::endl;
 
-	for (int i = 0; i < valids.rows; i++) {
-		if (valids.at<uchar>(i) == 1) {
-			spaceRec.lines3D.push_back(lines3D.row(i));
-			spaceRec.camid.push_back(camid.row(i));
-			spaceRec.clusters.push_back(meaningFulCluster.row(i));
-			spaceRec.counters.push_back(counters.row(i));
-			spaceRec.lineid.push_back(lineid.row(i));
-		}
+	// Candidate masks are no longer needed; release them before allocating output rows.
+	std::vector<cv::Mat>().swap(clusters_vec);
+	std::vector<cv::Mat>().swap(scores_vec);
+	std::vector<Candidate>().swap(candidates);
+	if (selected.empty()) return;
+
+	const int rows = static_cast<int>(selected.size());
+	int width = 0;
+	for (const Candidate& candidate : selected)
+		width = std::max(width, static_cast<int>(sfmInfo.counters[candidate.group].at<float>(candidate.row, 0)));
+	spaceRec.lines3D.create(rows, 9, CV_32FC1);
+	spaceRec.camid.create(rows, width, CV_32FC1);
+	spaceRec.lineid.create(rows, width, CV_32FC1);
+	spaceRec.counters.create(rows, 1, CV_32FC1);
+	spaceRec.clusters.create(rows, width, CV_32FC1);
+	for (int output_row = 0; output_row < rows; ++output_row) {
+		const int group = selected[output_row].group;
+		const int row = selected[output_row].row;
+		lines3D_vec[group].row(row).copyTo(spaceRec.lines3D.row(output_row));
+		sfmInfo.camID[group].row(row).colRange(0, width).copyTo(spaceRec.camid.row(output_row));
+		sfmInfo.lineID[group].row(row).colRange(0, width).copyTo(spaceRec.lineid.row(output_row));
+		sfmInfo.counters[group].row(row).copyTo(spaceRec.counters.row(output_row));
+		cv::Mat output_cluster = spaceRec.clusters.row(output_row);
+		meaningFulCluster_vec[group].row(row).colRange(0, width).convertTo(output_cluster, CV_32FC1);
 	}
-
 }
 
-void callAdaptiveLineCluster(SFM_INFO& sfmInfo, IMG_INFO& imgInfo, ARR_INFO& arrInfo, SPACE_REC& spaceRec) {
+void callAdaptiveLineCluster(SFM_INFO& sfmInfo, const IMG_INFO& imgInfo, ARR_INFO& arrInfo, SPACE_REC& spaceRec) {
 	std::cout << std::endl;
 	std::cout << "Start Adaptive Line Cluster:..." << std::endl;
 	auto start = std::chrono::high_resolution_clock::now();
+
+	const int numCams = static_cast<int>(imgInfo.cameras.size());
+	std::vector<cv::Matx33f> camInvs(numCams);
+	std::vector<cv::Vec3d> camCenters(numCams);
+	for (int c = 0; c < numCams; ++c) {
+		cv::Mat invC = imgInfo.cameras[c].colRange(0, 3).inv();
+		for (int r = 0; r < 3; ++r)
+			for (int k = 0; k < 3; ++k)
+				camInvs[c](r, k) = invC.at<float>(r, k);
+		const cv::Mat& cen = imgInfo.centers[c];
+		camCenters[c] = cv::Vec3d(cen.at<float>(0, 0), cen.at<float>(0, 1), cen.at<float>(0, 2));
+	}
 
 	std::vector<cv::Mat> line3Ds; line3Ds.resize(sfmInfo.counters.size());
 	std::vector<cv::Mat> clusters; clusters.resize(sfmInfo.counters.size());
 	std::vector<cv::Mat> meaningFulClusters; meaningFulClusters.resize(sfmInfo.counters.size());
 	std::vector<cv::Mat> scores; scores.resize(sfmInfo.counters.size());
-	for (int i = 0; i < sfmInfo.counters.size(); i++) {
-		if (sfmInfo.counters[i].empty())continue;
+	const int nGroups = static_cast<int>(sfmInfo.counters.size());
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int i = 0; i < nGroups; i++) {
+		if (sfmInfo.counters[i].empty()) continue;
 		cv::Mat meanA = arrInfo.meanArr.row(i);
 		meanA = meanA.reshape(1, meanA.rows * meanA.cols);
 		cv::Mat stdA = arrInfo.stdArr.row(i);
 		stdA = stdA.reshape(1, stdA.rows * stdA.cols);
 
-		adaptiveCluster(imgInfo, sfmInfo.camID[i], sfmInfo.lineID[i], sfmInfo.counters[i], meanA, stdA,
+		adaptiveClusterFast(imgInfo, camInvs, camCenters, sfmInfo.camID[i], sfmInfo.lineID[i], sfmInfo.counters[i], meanA, stdA,
 			line3Ds[i], clusters[i], meaningFulClusters[i], scores[i]);
-
 	}
+	std::cout << "Adaptive clustering complete; starting greedy assignment" << std::endl;
 	greedAssign(line3Ds, clusters, meaningFulClusters, scores, sfmInfo, imgInfo, spaceRec);
 
 	auto end = std::chrono::high_resolution_clock::now();
@@ -904,16 +804,23 @@ void callAdaptiveLineCluster(SFM_INFO& sfmInfo, IMG_INFO& imgInfo, ARR_INFO& arr
 
 }
 
-std::vector<cv::Mat> extractImageLines(IMG_INFO imgInfo, SPACE_REC spaceRec) {
-	std::vector<cv::Mat> etlines;
-	etlines.resize(imgInfo.cameras.size());
+std::vector<cv::Mat> extractImageLines(const IMG_INFO& imgInfo, const SPACE_REC& spaceRec) {
+	std::vector<std::vector<cv::Vec2f>> perCam(imgInfo.cameras.size());
 	for (int i = 0; i < spaceRec.camid.rows; i++) {
-		for (int j = 0; j < spaceRec.counters.at<float>(i); j++) {
-			if (spaceRec.clusters.at<float>(i, j) == 0) continue;
-			int cid = spaceRec.camid.at<float>(i, j);
-			//counters.at<float>(cid) = counters.at<float>(cid) + 1;
-			cv::Mat rowLine = (cv::Mat_<float>(1, 2) << spaceRec.lineid.at<float>(i, j), i);
-			etlines[cid].push_back(rowLine.row(0));
+		const int cnt = static_cast<int>(spaceRec.counters.at<float>(i));
+		const float* cluPtr = spaceRec.clusters.ptr<float>(i);
+		const float* camPtr = spaceRec.camid.ptr<float>(i);
+		const float* linePtr = spaceRec.lineid.ptr<float>(i);
+		for (int j = 0; j < cnt; j++) {
+			if (cluPtr[j] == 0) continue;
+			const int cid = static_cast<int>(camPtr[j]);
+			perCam[cid].emplace_back(linePtr[j], static_cast<float>(i));
+		}
+	}
+	std::vector<cv::Mat> etlines(imgInfo.cameras.size());
+	for (size_t c = 0; c < perCam.size(); ++c) {
+		if (!perCam[c].empty()) {
+			etlines[c] = cv::Mat(static_cast<int>(perCam[c].size()), 2, CV_32FC1, perCam[c].data()).clone();
 		}
 	}
 	return etlines;
@@ -934,9 +841,7 @@ std::vector<bool> evalLineFcn(const cv::Mat& model, const cv::Mat& vecs, double 
 	std::vector<bool> inliers(dotProducts.rows);
 	accDis = 0.0;
 	for (int i = 0; i < dotProducts.rows; ++i) {
-		double val = std::abs(dotProducts.at<float>(i, 0));
-		// Clamp value to [-1, 1] range
-		//val = std::min(std::max(val, -1.0), 1.0);
+		double val = std::clamp(static_cast<double>(std::abs(dotProducts.at<float>(i, 0))), -1.0, 1.0);
 		double distance = std::acos(val);
 		//inliers[i] = distance < maxDistance;
 
@@ -957,54 +862,80 @@ cv::Mat fitLineFunction(const cv::Mat samples) {
 }
 
 int computeLoopNumber(int sampleSize, double confidence, int pointNum, int inlierNum) {
+	if (inlierNum <= 0 || pointNum <= 0)
+		return std::numeric_limits<int>::max();
+	if (inlierNum >= pointNum)
+		return 1;
 	double inlierProbability = std::pow(((double)inlierNum / (double)pointNum), sampleSize);
+	if (!std::isfinite(inlierProbability) || inlierProbability <= 0.0)
+		return std::numeric_limits<int>::max();
+	if (inlierProbability >= 1.0)
+		return 1;
 	double num = std::log10(1 - confidence);
 	double den = std::log10(1 - inlierProbability);
-	return (int)std::ceil(num / den);
+	if (!std::isfinite(den) || den == 0.0)
+		return std::numeric_limits<int>::max();
+	double loops = num / den;
+	if (!std::isfinite(loops) || loops >= static_cast<double>(std::numeric_limits<int>::max()))
+		return std::numeric_limits<int>::max();
+	return std::max(1, static_cast<int>(std::ceil(loops)));
 }
 
 // RANSAC function
-bool ransac(const cv::Mat& vecs, cv::Mat& model, std::vector<bool>& inliers, int sampleSize, double maxDistance, double confidence, int in_maxIter) {
+bool ransac(const cv::Mat& vecs, cv::Mat& model, std::vector<bool>& inliers, int sampleSize, double maxDistance, double confidence, int in_maxIter, uint32_t seed = 42u) {
+	const int nRows = vecs.rows;
+	if (nRows <= 0) return false;
+	const cv::Mat contiguousVecs = vecs.isContinuous() ? vecs : vecs.clone();
+	const float* vecPtr = contiguousVecs.ptr<float>();
 
 	int maxIter = in_maxIter;
-
 	int bestInlierCount = 0;
-	double bestInlierAccDis = maxDistance * (double)vecs.rows;
-	cv::Mat bestModel;
+	double bestInlierAccDis = maxDistance * static_cast<double>(nRows);
+	float bestModelData[3] = { 0.0f, 0.0f, 0.0f };
 
-	std::random_device rd;
-	std::mt19937 gen(rd());
-	std::uniform_int_distribution<> dis(0, vecs.rows - 1);
+	std::mt19937 gen(seed);
+	std::uniform_int_distribution<int> dis(0, nRows - 1);
+	const double cosMax = std::cos(maxDistance);
+
+	std::vector<uint8_t> curInliers(nRows);
+	std::vector<uint8_t> bestInliers(nRows, 0);
 
 	for (int iter = 0; iter < maxIter; ++iter) {
-		// Randomly sample points
-		std::vector<int> sampleIndices(sampleSize);
-		for (int i = 0; i < sampleSize; ++i) {
-			sampleIndices[i] = dis(gen);
+		const int sampleIdx = dis(gen);
+		const float mx = vecPtr[sampleIdx * 3 + 0];
+		const float my = vecPtr[sampleIdx * 3 + 1];
+		const float mz = vecPtr[sampleIdx * 3 + 2];
+
+		double accDis = 0.0;
+		int currentInlierCount = 0;
+		for (int r = 0; r < nRows; ++r) {
+			const float* vp = vecPtr + r * 3;
+			const double ad = std::abs(static_cast<double>(vp[0]) * mx + static_cast<double>(vp[1]) * my + static_cast<double>(vp[2]) * mz);
+			if (ad <= cosMax) {
+				curInliers[r] = 0;
+				accDis += maxDistance;
+			}
+			else {
+				const double dist = std::acos(std::min(ad, 1.0));
+				if (dist < maxDistance) {
+					curInliers[r] = 1;
+					accDis += dist;
+					++currentInlierCount;
+				}
+				else {
+					curInliers[r] = 0;
+					accDis += maxDistance;
+				}
+			}
 		}
 
-		// Fit model
-		cv::Mat sampleVecs(sampleSize, vecs.cols, vecs.type());
-		for (int i = 0; i < sampleSize; ++i) {
-			vecs.row(sampleIndices[i]).copyTo(sampleVecs.row(i));
-		}
-		//cv::Mat sampleMean;
-		//cv::reduce(sampleVecs, sampleMean, 0, cv::REDUCE_AVG);
-
-		cv::Mat sampleMean = fitLineFunction(sampleVecs);
-
-		// Evaluate model
-		double accDis;
-		std::vector<bool> currentInliers = evalLineFcn(sampleMean, vecs, maxDistance, accDis);
-		int currentInlierCount = std::count(currentInliers.begin(), currentInliers.end(), true);
-
-		// Update best model if current model is better
-		//if (currentInlierCount > bestInlierCount) {
 		if (accDis < bestInlierAccDis) {
 			bestInlierCount = currentInlierCount;
 			bestInlierAccDis = accDis;
-			bestModel = sampleMean;
-			inliers = currentInliers;
+			bestModelData[0] = mx;
+			bestModelData[1] = my;
+			bestModelData[2] = mz;
+			bestInliers.swap(curInliers);
 			maxIter = std::min(computeLoopNumber(sampleSize, confidence, vecs.rows, bestInlierCount), maxIter);//��̬�����������
 			if (currentInlierCount > vecs.rows * confidence) {
 				break;
@@ -1013,30 +944,31 @@ bool ransac(const cv::Mat& vecs, cv::Mat& model, std::vector<bool>& inliers, int
 	}
 
 	if (bestInlierCount > 0) {
-		model = bestModel;
+		model = (cv::Mat_<float>(1, 3) << bestModelData[0], bestModelData[1], bestModelData[2]);
+		inliers.resize(nRows);
+		for (int r = 0; r < nRows; ++r)
+			inliers[r] = (bestInliers[r] != 0);
 		return true;
 	}
 	return false;
 }
 
-void ransacLines(cv::Mat lines3d, PARAMS param, cv::Mat& inlierIdx, std::vector<cv::Mat>& models) {
-
+void ransacLines(const cv::Mat& lines3d, PARAMS param, cv::Mat& inlierIdx, std::vector<cv::Mat>& models, uint32_t imgSeed = 0u) {
 
 	if (lines3d.rows < 5)
 		return;
 
-
 	cv::Mat vecs = lines3d.colRange(0, 3) - lines3d.colRange(3, 6);
-
-
 
 	vecs = normalizeVectors(vecs);
 	inlierIdx = cv::Mat::zeros(vecs.rows, 1, CV_32S);
 	models.clear();
 
 	int cc = 0;
+	std::vector<int> ids;
+	ids.reserve(vecs.rows);
 	while (true) {
-		std::vector<int> ids;
+		ids.clear();
 		for (int i = 0; i < vecs.rows; ++i) {
 			if (inlierIdx.at<int>(i) == 0) {
 				ids.push_back(i);
@@ -1044,14 +976,15 @@ void ransacLines(cv::Mat lines3d, PARAMS param, cv::Mat& inlierIdx, std::vector<
 		}
 
 		if (ids.empty()) break;
-		cv::Mat remainingVecs(ids.size(), vecs.cols, vecs.type());
+		cv::Mat remainingVecs(static_cast<int>(ids.size()), vecs.cols, vecs.type());
 		for (size_t i = 0; i < ids.size(); ++i) {
-			vecs.row(ids[i]).copyTo(remainingVecs.row(i));
+			vecs.row(ids[i]).copyTo(remainingVecs.row(static_cast<int>(i)));
 		}
 
 		cv::Mat model;
 		std::vector<bool> subInliers;
-		bool found = ransac(remainingVecs, model, subInliers, 1, param.maxAng, 0.90, 1000);
+		const uint32_t seed = 42u + imgSeed * 1009u + static_cast<uint32_t>(cc) * 131u;
+		bool found = ransac(remainingVecs, model, subInliers, 1, param.maxAng, 0.90, 1000, seed);
 
 		if (!found) {
 			break;
@@ -1080,48 +1013,107 @@ void ransacLines(cv::Mat lines3d, PARAMS param, cv::Mat& inlierIdx, std::vector<
 	}
 }
 
-double validateCell(const cv::Mat& cami, const cv::Mat& linei, const cv::Point3d& p1, const cv::Point3d& p2, double thre) {
-	double score = 0;
+inline double validateCellFast(const float* cam, const float* line, const cv::Point3d& p1, const cv::Point3d& p2, double thre) {
+	const double rx1 = static_cast<double>(cam[0]) * p1.x + static_cast<double>(cam[1]) * p1.y + static_cast<double>(cam[2]) * p1.z + static_cast<double>(cam[3]);
+	const double ry1 = static_cast<double>(cam[4]) * p1.x + static_cast<double>(cam[5]) * p1.y + static_cast<double>(cam[6]) * p1.z + static_cast<double>(cam[7]);
+	const double rz1 = static_cast<double>(cam[8]) * p1.x + static_cast<double>(cam[9]) * p1.y + static_cast<double>(cam[10]) * p1.z + static_cast<double>(cam[11]);
 
-	// Convert p1 and p2 to homogeneous coordinates
-	cv::Mat p1_hom = (cv::Mat_<float>(4, 1) << p1.x, p1.y, p1.z, 1);
-	cv::Mat p2_hom = (cv::Mat_<float>(4, 1) << p2.x, p2.y, p2.z, 1);
+	const double rx2 = static_cast<double>(cam[0]) * p2.x + static_cast<double>(cam[1]) * p2.y + static_cast<double>(cam[2]) * p2.z + static_cast<double>(cam[3]);
+	const double ry2 = static_cast<double>(cam[4]) * p2.x + static_cast<double>(cam[5]) * p2.y + static_cast<double>(cam[6]) * p2.z + static_cast<double>(cam[7]);
+	const double rz2 = static_cast<double>(cam[8]) * p2.x + static_cast<double>(cam[9]) * p2.y + static_cast<double>(cam[10]) * p2.z + static_cast<double>(cam[11]);
 
-	// Project p1 and p2 using cami (assuming cami is a 3x4 matrix)
-	cv::Mat rp1 = cami * p1_hom;
-	cv::Mat rp2 = cami * p2_hom;
+	if (!std::isfinite(rz1) || !std::isfinite(rz2) || rz1 <= 1e-4 || rz2 <= 1e-4)
+		return 0.0;
 
-	cv::Mat	lf1 = rp1.cross(rp2);
-	double p2l1 = std::abs((linei.at<float>(0, 0) * lf1.at<float>(0) + linei.at<float>(0, 1) * lf1.at<float>(1) + lf1.at<float>(2))) / cv::norm(lf1.rowRange(0, 2));
-	if (p2l1 > thre) {
-		return 0;
-	}
+	const double lf0 = ry1 * rz2 - rz1 * ry2;
+	const double lf1 = rz1 * rx2 - rx1 * rz2;
+	const double lf2 = rx1 * ry2 - ry1 * rx2;
+	const double norm = std::hypot(lf0, lf1);
+	if (!(norm > 0.0) || !std::isfinite(norm)) return 0.0;
+	const double invNorm = 1.0 / norm;
 
-	double p2l2 = std::abs((linei.at<float>(0, 2) * lf1.at<float>(0) + linei.at<float>(0, 3) * lf1.at<float>(1) + lf1.at<float>(2))) / cv::norm(lf1.rowRange(0, 2));
-	if (p2l2 > thre) {
-		return 0;
-	}
+	const double p2l1 = std::abs(static_cast<double>(line[0]) * lf0 + static_cast<double>(line[1]) * lf1 + lf2) * invNorm;
+	if (p2l1 > thre) return 0.0;
 
-	score = thre - std::max(p2l1, p2l2);
+	const double p2l2 = std::abs(static_cast<double>(line[2]) * lf0 + static_cast<double>(line[3]) * lf1 + lf2) * invNorm;
+	if (p2l2 > thre) return 0.0;
 
-	return score;
+	const double u1 = rx1 / rz1;
+	const double v1 = ry1 / rz1;
+	const double u2 = rx2 / rz2;
+	const double v2 = ry2 / rz2;
+	if (!std::isfinite(u1) || !std::isfinite(v1) || !std::isfinite(u2) || !std::isfinite(v2))
+		return 0.0;
+	float proj1[2] = { static_cast<float>(u1), static_cast<float>(v1) };
+	float proj2[2] = { static_cast<float>(u2), static_cast<float>(v2) };
+	float seg1[2] = { line[0], line[1] };
+	float seg2[2] = { line[2], line[3] };
+	if (!twoLines_intersec(proj1, proj2, seg1, seg2, 0.25f))
+		return 0.0;
+
+	return thre - std::max(p2l1, p2l2);
 }
 
-void validateInImage(cv::Point3d& p1, cv::Point3d& p2, std::vector<cv::Mat> cameras, std::vector<cv::Mat> lines,
-	cv::Mat camids, cv::Mat lineids, cv::Mat clusters, int counter, double threshold, double& score) {
+void validateInImage(const cv::Point3d& p1, const cv::Point3d& p2, const std::vector<cv::Mat>& cameras,
+	const std::vector<cv::Mat>& centers, const std::vector<cv::Mat>& lines,
+	const cv::Mat& camids, const cv::Mat& lineids, const cv::Mat& clusters, int counter, double threshold, double& score) {
 	score = 0;
+	const float* cluPtr = clusters.ptr<float>();
+	const float* camPtr = camids.ptr<float>();
+	const float* linePtr = lineids.ptr<float>();
+	std::vector<cv::Vec3d> passingSupportCenters;
+	passingSupportCenters.reserve(std::max(0, counter - 2));
+	cv::Vec3d C0(0.0, 0.0, 0.0), C1(0.0, 0.0, 0.0);
+	bool hasC0 = false, hasC1 = false;
+
 	for (int i = 0; i < counter; i++) {
-		if (clusters.at<float>(0, i) == 0) {
+		if (cluPtr[i] == 0) {
 			continue;
 		}
 
-		int cid = camids.at<float>(0, i);
-		int lid = lineids.at<float>(0, i);
-		double scoreCell = validateCell(cameras[cid], lines[cid].row(lid), p1, p2, threshold);
+		const int cid = static_cast<int>(camPtr[i]);
+		const int lid = static_cast<int>(linePtr[i]);
+		if (cid < 0 || cid >= static_cast<int>(cameras.size()) || cid >= static_cast<int>(centers.size())) {
+			if (i == 0 || i == 1) {
+				score = 0.0;
+				return;
+			}
+			continue;
+		}
+		const double scoreCell = validateCellFast(cameras[cid].ptr<float>(), lines[cid].ptr<float>(lid), p1, p2, threshold);
 
-		if (scoreCell == 0 && (i == 1 || i == 0)) return;
-		if (i == 1 || i == 0) continue;
-		score += scoreCell;
+		if (scoreCell == 0 && (i == 1 || i == 0)) {
+			score = 0.0;
+			return;
+		}
+		const cv::Mat& cen = centers[cid];
+		const cv::Vec3d cVec(cen.at<float>(0, 0), cen.at<float>(0, 1), cen.at<float>(0, 2));
+		if (i == 0) {
+			C0 = cVec;
+			hasC0 = true;
+			continue;
+		}
+		if (i == 1) {
+			C1 = cVec;
+			hasC1 = true;
+			continue;
+		}
+		if (scoreCell > 0.0) {
+			score += scoreCell;
+			passingSupportCenters.push_back(cVec);
+		}
+	}
+
+	if (!(score > 0.0) || !hasC0 || !hasC1 || passingSupportCenters.empty()) {
+		score = 0.0;
+		return;
+	}
+	const cv::Vec3d P1(p1.x, p1.y, p1.z);
+	const cv::Vec3d P2(p2.x, p2.y, p2.z);
+	const cv::Vec3d mid = 0.5 * (P1 + P2);
+	if (sinAngleVecs(P2 - P1, mid - C0) < LINE_RAY_SIN_MIN ||
+		planeSupportTier(P1, P2, C0, C1, passingSupportCenters, LINE_MIN_THIRD_PLANE_SIN) == 0) {
+		score = 0.0;
 	}
 }
 
@@ -1148,11 +1140,9 @@ struct OptimizationData {
 	cv::Point3d ray1;
 	cv::Point3d ray2;
 	cv::Point3d vecModel;
-	IMG_INFO* imageInfo;
-	SPACE_REC* spaceRec;
-	cv::Vec2i camids;
-	cv::Vec2i lineids;
-	std::string cons;
+	double scale;
+	cv::Matx34d P[2];
+	cv::Vec4d line2d[2];
 };
 
 double mmax_par(const std::vector<double>& x, std::vector<double>& grad, void* data) {
@@ -1161,7 +1151,7 @@ double mmax_par(const std::vector<double>& x, std::vector<double>& grad, void* d
 	cv::Point3d pt2 = optData->cen1 + x[1] * optData->ray2;
 	cv::Point3d vec0 = pt1 - pt2;
 	cv::Point3d crossv = vec0.cross(optData->vecModel);
-	return crossv.dot(crossv);
+	return crossv.dot(crossv) * optData->scale;
 }
 
 double mmax_var(const std::vector<double>& x, std::vector<double>& grad, void* data) {
@@ -1169,59 +1159,82 @@ double mmax_var(const std::vector<double>& x, std::vector<double>& grad, void* d
 	cv::Point3d pt1 = optData->cen1 + x[0] * optData->ray1;
 	cv::Point3d pt2 = optData->cen1 + x[1] * optData->ray2;
 	cv::Point3d vec0 = pt1 - pt2;
-	return pow(vec0.dot(optData->vecModel), 2);
+	const double d = vec0.dot(optData->vecModel);
+	return d * d * optData->scale;
 }
 
-void mcon(const std::vector<double>& x, std::vector<double>& constraints, std::vector<double>& ceq, void* data) {
+void mcon_dynamic(unsigned m, double* result, unsigned n, const double* x, double* grad, void* data) {
+	(void)m;
+	(void)n;
+	(void)grad;
 	OptimizationData* optData = static_cast<OptimizationData*>(data);
-	cv::Point3d pt1 = optData->cen1 + x[0] * optData->ray1;
-	cv::Point3d pt2 = optData->cen1 + x[1] * optData->ray2;
-	cv::Mat LM = plucker_matrix((cv::Mat_<float>(4, 1) << pt1.x, pt1.y, pt1.z, 1.0), (cv::Mat_<float>(4, 1) << pt2.x, pt2.y, pt2.z, 1.0));
+	const cv::Point3d pt1 = optData->cen1 + x[0] * optData->ray1;
+	const cv::Point3d pt2 = optData->cen1 + x[1] * optData->ray2;
+	const cv::Vec4d h1(pt1.x, pt1.y, pt1.z, 1.0);
+	const cv::Vec4d h2(pt2.x, pt2.y, pt2.z, 1.0);
 
 	for (int j = 0; j < 2; ++j) {
-		cv::Mat P = optData->imageInfo->cameras[optData->camids[j]];
-		cv::Mat lx = P * LM * P.t();
-		cv::Mat lx_inv = skewMat_inverse(lx);
-		cv::Mat line = optData->imageInfo->lines[optData->camids[j]].row(optData->lineids[j]);
-		constraints.push_back(pow(line.at<float>(0) * lx_inv.at<float>(0) + line.at<float>(1) * lx_inv.at<float>(1) + lx_inv.at<float>(2), 2) / (norm(lx_inv.rowRange(0, 2)) * norm(lx_inv.rowRange(0, 2))) - 4);
-		constraints.push_back(pow(line.at<float>(2) * lx_inv.at<float>(0) + line.at<float>(3) * lx_inv.at<float>(1) + lx_inv.at<float>(2), 2) / (norm(lx_inv.rowRange(0, 2)) * norm(lx_inv.rowRange(0, 2))) - 4);
+		const cv::Vec3d rp1 = optData->P[j] * h1;
+		const cv::Vec3d rp2 = optData->P[j] * h2;
+		const cv::Vec3d l = rp1.cross(rp2);
+		const double n2 = l[0] * l[0] + l[1] * l[1];
+		if (!(n2 > 1e-20) || !std::isfinite(n2)) {
+			result[j * 2 + 0] = 1e6;
+			result[j * 2 + 1] = 1e6;
+			continue;
+		}
+		const double d1 = optData->line2d[j][0] * l[0] + optData->line2d[j][1] * l[1] + l[2];
+		const double d2 = optData->line2d[j][2] * l[0] + optData->line2d[j][3] * l[1] + l[2];
+		result[j * 2 + 0] = (d1 * d1) / n2 - 4.0;
+		result[j * 2 + 1] = (d2 * d2) / n2 - 4.0;
 	}
 }
 
-double constraint_wrapper(const std::vector<double>& x, std::vector<double>& grad, void* data) {
-	double* constraintData = static_cast<double*>(data);
-	return *constraintData;
-}
-
-double nlopt_vecRefine3(IMG_INFO imgInfo, SPACE_REC spaceRec, int id, cv::Mat vecModel, PARAMS param, std::string cons,
+double nlopt_vecRefine3(const IMG_INFO& imgInfo, const SPACE_REC& spaceRec, int id, const cv::Mat& vecModel, PARAMS param, std::string cons,
 	cv::Point3d& p1, cv::Point3d& p2) {
 
-	auto cam1 = spaceRec.camid.at<float>(id, 0);
-	auto cen1 = imgInfo.centers[cam1];
+	auto cam1 = static_cast<int>(spaceRec.camid.at<float>(id, 0));
+	const cv::Mat& cen1 = imgInfo.centers[cam1];
 
 	OptimizationData optData;
 	optData.cen1 = cv::Point3d(cen1.at<float>(0, 0), cen1.at<float>(0, 1), cen1.at<float>(0, 2));
-	optData.ray1 = (cv::Point3d(spaceRec.lines3D.at<float>(id, 0), spaceRec.lines3D.at<float>(id, 1), spaceRec.lines3D.at<float>(id, 2))
-		- optData.cen1);
+	const cv::Point3d pt3d1(spaceRec.lines3D.at<float>(id, 0), spaceRec.lines3D.at<float>(id, 1), spaceRec.lines3D.at<float>(id, 2));
+	const cv::Point3d pt3d2(spaceRec.lines3D.at<float>(id, 3), spaceRec.lines3D.at<float>(id, 4), spaceRec.lines3D.at<float>(id, 5));
+	const cv::Point3d dvec1 = pt3d1 - optData.cen1;
+	const cv::Point3d dvec2 = pt3d2 - optData.cen1;
+	const double dist1 = cv::norm(dvec1);
+	const double dist2 = cv::norm(dvec2);
+	const double L0 = cv::norm(pt3d1 - pt3d2);
+	const cv::Point3d rawModel(vecModel.at<float>(0, 0), vecModel.at<float>(0, 1), vecModel.at<float>(0, 2));
+	const double modelNorm = cv::norm(rawModel);
+	if (!(dist1 > 1e-9) || !(dist2 > 1e-9) || !(L0 > 1e-9) || !(modelNorm > 1e-12) ||
+		!std::isfinite(dist1) || !std::isfinite(dist2) || !std::isfinite(L0) || !std::isfinite(modelNorm)) {
+		return -1;
+	}
 
-	optData.ray2 = (cv::Point3d(spaceRec.lines3D.at<float>(id, 3), spaceRec.lines3D.at<float>(id, 4), spaceRec.lines3D.at<float>(id, 5))
-		- optData.cen1);
+	optData.ray1 = dvec1 * (1.0 / dist1);
+	optData.ray2 = dvec2 * (1.0 / dist2);
+	optData.vecModel = rawModel * (1.0 / modelNorm);
+	optData.scale = 1.0 / std::max(1e-6, L0 * L0);
 
-	optData.ray1 *= (1.0 / norm(optData.ray1));
-	optData.ray2 *= (1.0 / norm(optData.ray2));
-	optData.vecModel = cv::Point3d(vecModel.at<float>(0, 0), vecModel.at<float>(0, 1), vecModel.at<float>(0, 2));
+	const int c0 = static_cast<int>(spaceRec.camid.at<float>(id, 0));
+	const int c1 = static_cast<int>(spaceRec.camid.at<float>(id, 1));
+	const int l0 = static_cast<int>(spaceRec.lineid.at<float>(id, 0));
+	const int l1 = static_cast<int>(spaceRec.lineid.at<float>(id, 1));
+	const int cids[2] = { c0, c1 };
+	const int lids[2] = { l0, l1 };
+	for (int j = 0; j < 2; ++j) {
+		const cv::Mat& Pj = imgInfo.cameras[cids[j]];
+		for (int r = 0; r < 3; ++r)
+			for (int k = 0; k < 4; ++k)
+				optData.P[j](r, k) = static_cast<double>(Pj.at<float>(r, k));
+		const float* lp = imgInfo.lines[cids[j]].ptr<float>(lids[j]);
+		optData.line2d[j] = cv::Vec4d(lp[0], lp[1], lp[2], lp[3]);
+	}
 
-	optData.imageInfo = &imgInfo;
-	optData.spaceRec = &spaceRec;
+	std::vector<double> x = { dist1, dist2 };
 
-	optData.camids = cv::Vec2i(spaceRec.camid.at<float>(id, 0), spaceRec.camid.at<float>(id, 1));
-	optData.lineids = cv::Vec2i(spaceRec.lineid.at<float>(id, 0), spaceRec.lineid.at<float>(id, 1));
-	optData.cons = cons;
-
-	std::vector<double> x0 = { cv::norm(cv::Point3d(spaceRec.lines3D.at<float>(id, 0), spaceRec.lines3D.at<float>(id, 1), spaceRec.lines3D.at<float>(id, 2)) - optData.cen1),
-					   cv::norm(cv::Point3d(spaceRec.lines3D.at<float>(id, 3), spaceRec.lines3D.at<float>(id, 4), spaceRec.lines3D.at<float>(id, 5)) - optData.cen1) };
-
-	nlopt::opt opt(nlopt::LD_SLSQP, 2);
+	nlopt::opt opt(nlopt::LN_COBYLA, 2);
 	if (cons == "var") {
 		opt.set_min_objective(mmax_var, &optData);
 	}
@@ -1229,166 +1242,165 @@ double nlopt_vecRefine3(IMG_INFO imgInfo, SPACE_REC spaceRec, int id, cv::Mat ve
 		opt.set_min_objective(mmax_par, &optData);
 	}
 
-	std::vector<double> constraints;
-	std::vector<double> ceq;
-	mcon(x0, constraints, ceq, &optData);
-
-	for (auto& c : constraints) {
-		opt.add_inequality_constraint(constraint_wrapper, &c, 1e-8);
-	}
-
+	opt.set_lower_bounds({ 0.3 * dist1, 0.3 * dist2 });
+	opt.set_upper_bounds({ 3.0 * dist1, 3.0 * dist2 });
+	opt.add_inequality_mconstraint(mcon_dynamic, &optData, std::vector<double>(4, 1e-6));
 	opt.set_xtol_rel(1e-4);
-	opt.set_maxeval(5000);
+	opt.set_maxeval(200);
 
 	try {
 		double minf;
-		nlopt::result result = opt.optimize(x0, minf);
-
+		nlopt::result result = opt.optimize(x, minf);
+		(void)result;
 	}
-	catch (std::exception& e) {
-		std::cout << "std::exception e" << std::endl;
+	catch (const nlopt::roundoff_limited&) {
+		// Keep the best iterate achieved before roundoff limitation.
+	}
+	catch (const std::exception&) {
+		return -1;
+	}
+
+	if (!std::isfinite(x[0]) || !std::isfinite(x[1]) || x[0] <= 0.0 || x[1] <= 0.0) {
 		return -1;
 	}
 
 	double score = 0;
-	p1 = cv::Point3d(0, 0, 0);
-	p2 = cv::Point3d(0, 0, 0);
-	p1 = optData.cen1 + x0[0] * optData.ray1;
-	p2 = optData.cen1 + x0[1] * optData.ray2;
-	validateInImage(p1, p2, imgInfo.cameras, imgInfo.lines, spaceRec.camid.row(id),
+	p1 = optData.cen1 + x[0] * optData.ray1;
+	p2 = optData.cen1 + x[1] * optData.ray2;
+	validateInImage(p1, p2, imgInfo.cameras, imgInfo.centers, imgInfo.lines, spaceRec.camid.row(id),
 		spaceRec.lineid.row(id), spaceRec.clusters.row(id), spaceRec.counters.at<float>(id, 0), param.projdis,
 		score);
 	return score;
-
 }
 
 #pragma endregion
 
-cv::Mat colinearRefine(IMG_INFO imgInfo, SPACE_REC spaceRec, PARAMS param) {
+cv::Mat colinearRefine(const IMG_INFO& imgInfo, const SPACE_REC& spaceRec, PARAMS param) {
 	std::cout << std::endl;
 	std::cout << "Start Colinear Refine:..." << std::endl;
 	auto start = std::chrono::high_resolution_clock::now();
 
 	std::vector<cv::Mat> etlines = extractImageLines(imgInfo, spaceRec);
 	cv::Mat refLines = cv::Mat::zeros(spaceRec.lines3D.rows, 7, CV_32FC1);
+	std::array<std::mutex, 256> refLocks;
 
-	for (int i = 0; i < etlines.size(); i++) {
-		cv::Mat sublines;
-		for (int j = 0; j < etlines[i].rows; j++) {
-			sublines.push_back(spaceRec.lines3D.row(etlines[i].at<float>(j, 1)));
+	const int nImgs = static_cast<int>(etlines.size());
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int i = 0; i < nImgs; i++) {
+		if (etlines[i].empty()) continue;
+		const int subRows = etlines[i].rows;
+		cv::Mat sublines(subRows, spaceRec.lines3D.cols, CV_32FC1);
+		for (int j = 0; j < subRows; j++) {
+			spaceRec.lines3D.row(static_cast<int>(etlines[i].at<float>(j, 1))).copyTo(sublines.row(j));
 		}
 
 		cv::Mat inlierIdx;
 		std::vector<cv::Mat> models;
-		ransacLines(sublines, param, inlierIdx, models);
+		ransacLines(sublines, param, inlierIdx, models, static_cast<uint32_t>(i));
 
-		for (int j = 0; j < models.size(); j++) {
+		for (int j = 0; j < static_cast<int>(models.size()); j++) {
 			std::vector<int> id3s;
 			for (int row = 0; row < inlierIdx.rows; row++) {
 				if (inlierIdx.at<int>(row) == j + 1) {
-					id3s.push_back(etlines[i].at<float>(row, 1));
+					id3s.push_back(static_cast<int>(etlines[i].at<float>(row, 1)));
 				}
 			}
 
-			for (int k = 0; k < id3s.size(); k++) {
+			for (int k = 0; k < static_cast<int>(id3s.size()); k++) {
 				int l3id = id3s[k];
 
 				cv::Point3d p1, p2;
 				double score = nlopt_vecRefine3(imgInfo, spaceRec, l3id, models[j], param, "par", p1, p2);
-				//double score = 0.0;
-				//vecRefine3(imgInfo, spaceRec, l3id, models[j], param, "par", score, p1, p2);
+				if (score <= 0.0) continue;
+				std::lock_guard<std::mutex> lk(refLocks[l3id & 255]);
 				if (refLines.at<float>(l3id, 0) < score) {
-					cv::Mat l = (cv::Mat_<float>(1, 7) << score, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
-					l.row(0).copyTo(refLines.row(l3id));
+					float* dst = refLines.ptr<float>(l3id);
+					dst[0] = static_cast<float>(score);
+					dst[1] = static_cast<float>(p1.x);
+					dst[2] = static_cast<float>(p1.y);
+					dst[3] = static_cast<float>(p1.z);
+					dst[4] = static_cast<float>(p2.x);
+					dst[5] = static_cast<float>(p2.y);
+					dst[6] = static_cast<float>(p2.z);
 				}
 			}
 		}
 	}
 
-	//saveMat(R"(E:\Research\ReadSFM\i16\output\colinearLines.m)", refLines);
 	auto end = std::chrono::high_resolution_clock::now();
 	auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
 	std::cout << "End Colinear Refine, time use: " << duration / 1000.0 << "s" << std::endl;
 	return refLines;
-
 }
 
-cv::Mat fitPlane(const cv::Mat& lines) {
-	cv::Mat A = cv::Mat(4, 3, CV_32FC1);
-	lines.row(0).colRange(0, 3).copyTo(A.row(0));
-	lines.row(0).colRange(3, 6).copyTo(A.row(2));
-	lines.row(1).colRange(0, 3).copyTo(A.row(1));
-	lines.row(1).colRange(3, 6).copyTo(A.row(3));
-	cv::Mat b = cv::Mat::ones(4, 1, CV_32FC1) * -1;
-	cv::Mat model;
-	cv::solve(A, b, model, cv::DECOMP_SVD);
-	return model;
-}
-
-std::vector<bool> evalPlaneFcn(const cv::Mat& model, const cv::Mat& lines, double maxDis, double& accDis) {
-	std::vector<bool> results;
-	results.resize(lines.rows);
-	double norm_model = cv::norm(model) * cv::norm(model);
-	double model_0 = model.at<float>(0, 0);
-	double model_1 = model.at<float>(1, 0);
-	double model_2 = model.at<float>(2, 0);
-	accDis = 0.0;
-	for (int i = 0; i < lines.rows; i++) {
-		double a1 = lines.at<float>(i, 0) * model_0 + lines.at<float>(i, 1) * model_1 + lines.at<float>(i, 2) * model_2 + 1.0;
-		a1 = a1 * a1 / norm_model;
-		double a2 = lines.at<float>(i, 3) * model_0 + lines.at<float>(i, 4) * model_1 + lines.at<float>(i, 5) * model_2 + 1.0;
-		a2 = a2 * a2 / norm_model;
-		if (std::max(a1, a2) < maxDis) {
-			results[i] = true;
-			accDis += std::max(a1, a2);
-		}
-		else {
-			results[i] = false;
-			accDis += maxDis;
-		}
-	}
-	return results;
+inline bool fitPlaneFast(const float* l0, const float* l1, double& m0, double& m1, double& m2) {
+	Eigen::Matrix<float, 4, 3> A;
+	A(0, 0) = l0[0]; A(0, 1) = l0[1]; A(0, 2) = l0[2];
+	A(1, 0) = l1[0]; A(1, 1) = l1[1]; A(1, 2) = l1[2];
+	A(2, 0) = l0[3]; A(2, 1) = l0[4]; A(2, 2) = l0[5];
+	A(3, 0) = l1[3]; A(3, 1) = l1[4]; A(3, 2) = l1[5];
+	const Eigen::Vector4f b = Eigen::Vector4f::Constant(-1.0f);
+	const Eigen::Vector3f model = Eigen::JacobiSVD<Eigen::Matrix<float, 4, 3>>(A, Eigen::ComputeFullU | Eigen::ComputeFullV).solve(b);
+	m0 = static_cast<double>(model(0));
+	m1 = static_cast<double>(model(1));
+	m2 = static_cast<double>(model(2));
+	const double norm2 = m0 * m0 + m1 * m1 + m2 * m2;
+	return std::isfinite(norm2) && norm2 > 1e-20;
 }
 
 // RANSAC function
-bool ransac2(const cv::Mat& vecs, cv::Mat& model, std::vector<bool>& inliers, int sampleSize, double maxDistance, double confidence, int in_maxIter) {
+bool ransac2(const cv::Mat& vecs, cv::Mat& model, std::vector<bool>& inliers, int sampleSize, double maxDistance, double confidence, int in_maxIter, uint32_t seed = 1337u) {
+	const int nRows = vecs.rows;
+	if (nRows <= 0) return false;
+	const cv::Mat contiguousVecs = vecs.isContinuous() ? vecs : vecs.clone();
+	const int stride = contiguousVecs.cols;
+	const float* vecPtr = contiguousVecs.ptr<float>();
+
 	int bestInlierCount = 0;
-	double bestInlierAccDis = maxDistance * (double)vecs.rows;
-	cv::Mat bestModel;
+	double bestInlierAccDis = maxDistance * static_cast<double>(nRows);
+	double bestModelData[3] = { 0.0, 0.0, 0.0 };
 	int maxIter = in_maxIter;
-	std::random_device rd;
-	std::mt19937 gen(rd());
-	std::uniform_int_distribution<> dis(0, vecs.rows - 1);
+	std::mt19937 gen(seed);
+	std::uniform_int_distribution<int> dis(0, nRows - 1);
+
+	std::vector<uint8_t> curInliers(nRows);
+	std::vector<uint8_t> bestInliers(nRows, 0);
 
 	for (int iter = 0; iter < maxIter; ++iter) {
-		// Randomly sample points
-		std::vector<int> sampleIndices(sampleSize);
-		for (int i = 0; i < sampleSize; ++i) {
-			sampleIndices[i] = dis(gen);
+		const int idx0 = dis(gen);
+		const int idx1 = dis(gen);
+		double m0, m1, m2;
+		if (!fitPlaneFast(vecPtr + idx0 * stride, vecPtr + idx1 * stride, m0, m1, m2))
+			continue;
+
+		const double invNorm2 = 1.0 / (m0 * m0 + m1 * m1 + m2 * m2);
+		double accDis = 0.0;
+		int currentInlierCount = 0;
+		for (int r = 0; r < nRows; ++r) {
+			const float* vp = vecPtr + r * stride;
+			double a1 = static_cast<double>(vp[0]) * m0 + static_cast<double>(vp[1]) * m1 + static_cast<double>(vp[2]) * m2 + 1.0;
+			a1 = (a1 * a1) * invNorm2;
+			double a2 = static_cast<double>(vp[3]) * m0 + static_cast<double>(vp[4]) * m1 + static_cast<double>(vp[5]) * m2 + 1.0;
+			a2 = (a2 * a2) * invNorm2;
+			const double mx = std::max(a1, a2);
+			if (mx < maxDistance) {
+				curInliers[r] = 1;
+				accDis += mx;
+				++currentInlierCount;
+			}
+			else {
+				curInliers[r] = 0;
+				accDis += maxDistance;
+			}
 		}
 
-		// Fit model
-		cv::Mat sampleVecs(sampleSize, vecs.cols, vecs.type());
-		for (int i = 0; i < sampleSize; ++i) {
-			vecs.row(sampleIndices[i]).copyTo(sampleVecs.row(i));
-		}
-		//cv::Mat sampleMean;
-		//cv::reduce(sampleVecs, sampleMean, 0, cv::REDUCE_AVG);
-
-		cv::Mat sampleMean = fitPlane(sampleVecs);
-
-		// Evaluate model
-		double accDis;
-		std::vector<bool> currentInliers = evalPlaneFcn(sampleMean, vecs, maxDistance, accDis);
-		int currentInlierCount = std::count(currentInliers.begin(), currentInliers.end(), true);
-
-		// Update best model if current model is better
 		if (accDis < bestInlierAccDis) {
-			//std::cout << currentInlierCount << "\t" << sampleIndices[0] << "\t" << sampleIndices[1] << std::endl;
 			bestInlierCount = currentInlierCount;
 			bestInlierAccDis = accDis;
-			bestModel = sampleMean;
-			inliers = currentInliers;
+			bestModelData[0] = m0;
+			bestModelData[1] = m1;
+			bestModelData[2] = m2;
+			bestInliers.swap(curInliers);
 			maxIter = std::min(computeLoopNumber(sampleSize, confidence, vecs.rows, bestInlierCount), maxIter);//��̬�����������
 			if (currentInlierCount > vecs.rows * confidence) {
 				break;
@@ -1397,25 +1409,28 @@ bool ransac2(const cv::Mat& vecs, cv::Mat& model, std::vector<bool>& inliers, in
 	}
 
 	if (bestInlierCount > 0) {
-		model = cv::Mat::ones(4, 1, bestModel.type());
-		bestModel.rowRange(0, 3).copyTo(model.rowRange(0, 3));
+		model = (cv::Mat_<float>(4, 1) << static_cast<float>(bestModelData[0]), static_cast<float>(bestModelData[1]), static_cast<float>(bestModelData[2]), 1.0f);
+		inliers.resize(nRows);
+		for (int r = 0; r < nRows; ++r)
+			inliers[r] = (bestInliers[r] != 0);
 		return true;
 	}
 	return false;
 }
 
-void ransacPlanes(cv::Mat lines3d, PARAMS param, cv::Mat& inlierIdx, std::vector<cv::Mat>& models) {
+void ransacPlanes(const cv::Mat& lines3d, PARAMS param, cv::Mat& inlierIdx, std::vector<cv::Mat>& models, uint32_t imgSeed = 0u) {
 	double maxdistance = param.dist3D * param.dist3D;
 
-	cv::Mat vecs;
-	lines3d.copyTo(vecs);
+	const cv::Mat& vecs = lines3d;
 
 	inlierIdx = cv::Mat::zeros(vecs.rows, 1, CV_32S);
 	models.clear();
 
 	int cc = 0;
+	std::vector<int> ids;
+	ids.reserve(vecs.rows);
 	while (true) {
-		std::vector<int> ids;
+		ids.clear();
 		for (int i = 0; i < vecs.rows; ++i) {
 			if (inlierIdx.at<int>(i) == 0) {
 				ids.push_back(i);
@@ -1423,14 +1438,15 @@ void ransacPlanes(cv::Mat lines3d, PARAMS param, cv::Mat& inlierIdx, std::vector
 		}
 
 		if (ids.empty()) break;
-		cv::Mat remainingVecs(ids.size(), vecs.cols, vecs.type());
+		cv::Mat remainingVecs(static_cast<int>(ids.size()), vecs.cols, vecs.type());
 		for (size_t i = 0; i < ids.size(); ++i) {
-			vecs.row(ids[i]).copyTo(remainingVecs.row(i));
+			vecs.row(ids[i]).copyTo(remainingVecs.row(static_cast<int>(i)));
 		}
 
 		cv::Mat model;
 		std::vector<bool> subInliers;
-		bool found = ransac2(remainingVecs, model, subInliers, 2, maxdistance, 0.90, 1000);
+		const uint32_t seed = 1337u + imgSeed * 1009u + static_cast<uint32_t>(cc) * 131u;
+		bool found = ransac2(remainingVecs, model, subInliers, 2, maxdistance, 0.90, 1000, seed);
 
 		if (!found) {
 			break;
@@ -1463,71 +1479,113 @@ cv::Mat rayInterPlane(cv::Mat rayVector, cv::Mat rayPoint, cv::Mat planeNormal, 
 	cv::Mat diff3 = rayPoint - planePoint;
 	double prod1 = diff3.dot(planeNormal.t());
 	double prod2 = rayVector.dot(planeNormal.t());
+	if (!std::isfinite(prod1) || !std::isfinite(prod2) || std::abs(prod2) <= 1e-10 * cv::norm(rayVector) * cv::norm(planeNormal))
+        return cv::Mat(1,3,CV_32FC1,cv::Scalar(std::numeric_limits<float>::quiet_NaN()));
 	double prod3 = prod1 / prod2;
 	cv::Mat interPoint = rayPoint - rayVector * prod3;
 	return interPoint;
 }
 
-cv::Mat coplanarRef(IMG_INFO imgInfo, SPACE_REC spaceRec, PARAMS param) {
+cv::Mat coplanarRef(const IMG_INFO& imgInfo, const SPACE_REC& spaceRec, PARAMS param) {
 	std::cout << std::endl;
 	std::cout << "Start Coplanar Refine:..." << std::endl;
 	auto start = std::chrono::high_resolution_clock::now();
 
 	std::vector<cv::Mat> etlines = extractImageLines(imgInfo, spaceRec);
 	cv::Mat refLines = cv::Mat::zeros(spaceRec.lines3D.rows, 10, CV_32FC1);
+	std::array<std::mutex, 256> refLocks;
 
-	cv::Mat cen1, ray1, ray2, palnePoint, interPoint1, interPoint2, plane;
+	std::vector<cv::Vec3d> camCenters(imgInfo.centers.size());
+	for (size_t c = 0; c < imgInfo.centers.size(); ++c) {
+		const cv::Mat& cen = imgInfo.centers[c];
+		camCenters[c] = cv::Vec3d(cen.at<float>(0, 0), cen.at<float>(0, 1), cen.at<float>(0, 2));
+	}
 
-	for (int i = 0; i < etlines.size(); i++) {
-		cv::Mat sublines;
-		for (int j = 0; j < etlines[i].rows; j++) {
-			sublines.push_back(spaceRec.lines3D.row(etlines[i].at<float>(j, 1)));
+	const int nImgs = static_cast<int>(etlines.size());
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int i = 0; i < nImgs; i++) {
+		if (etlines[i].empty()) continue;
+		const int subRows = etlines[i].rows;
+		cv::Mat sublines(subRows, spaceRec.lines3D.cols, CV_32FC1);
+		for (int j = 0; j < subRows; j++) {
+			spaceRec.lines3D.row(static_cast<int>(etlines[i].at<float>(j, 1))).copyTo(sublines.row(j));
 		}
 		cv::Mat inlierIdx;
 		std::vector<cv::Mat> models;
-		ransacPlanes(sublines, param, inlierIdx, models);
+		ransacPlanes(sublines, param, inlierIdx, models, static_cast<uint32_t>(i));
 
-		for (int j = 0; j < models.size(); j++) {
+		for (int j = 0; j < static_cast<int>(models.size()); j++) {
 			std::vector<int> id3s;
 			for (int row = 0; row < inlierIdx.rows; row++) {
 				if (inlierIdx.at<int>(row) == j + 1) {
-					id3s.push_back(etlines[i].at<float>(row, 1));
+					id3s.push_back(static_cast<int>(etlines[i].at<float>(row, 1)));
 				}
 			}
 
-			plane = models[j];
+			const cv::Mat& plane = models[j];
+			const cv::Vec3d normal(plane.at<float>(0, 0), plane.at<float>(1, 0), plane.at<float>(2, 0));
+			const double norm2 = normal.dot(normal);
+			if (!std::isfinite(norm2) || norm2 < 1e-20) continue;
+			const double nNorm = std::sqrt(norm2);
+			const double planeD = static_cast<double>(plane.at<float>(3, 0));
+			const cv::Vec3d planePt = (-planeD / norm2) * normal;
 
-			for (int k = 0; k < id3s.size(); k++) {
+			for (int k = 0; k < static_cast<int>(id3s.size()); k++) {
 				int l3id = id3s[k];
 
-				int cam1 = spaceRec.camid.at<float>(l3id, 0);
-				cen1 = imgInfo.centers[cam1];
+				int cam1 = static_cast<int>(spaceRec.camid.at<float>(l3id, 0));
+				const cv::Vec3d& cen1 = camCenters[cam1];
+				const float* row3d = spaceRec.lines3D.ptr<float>(l3id);
 
-				ray1 = spaceRec.lines3D.row(l3id).colRange(0, 3) - cen1;
-				ray2 = spaceRec.lines3D.row(l3id).colRange(3, 6) - cen1;
+				const cv::Vec3d ray1(static_cast<double>(row3d[0]) - cen1[0], static_cast<double>(row3d[1]) - cen1[1], static_cast<double>(row3d[2]) - cen1[2]);
+				const cv::Vec3d ray2(static_cast<double>(row3d[3]) - cen1[0], static_cast<double>(row3d[4]) - cen1[1], static_cast<double>(row3d[5]) - cen1[2]);
 
-				palnePoint = (cv::Mat_<float>(1, 3) << 0, 0, plane.at<float>(3, 0) / plane.at<float>(2, 0) * -1);
-				interPoint1 = rayInterPlane(ray1, cen1, plane.rowRange(0, 3), palnePoint);
-				interPoint2 = rayInterPlane(ray2, cen1, plane.rowRange(0, 3), palnePoint);
+				const cv::Vec3d diff3 = cen1 - planePt;
+				const double prod1 = diff3.dot(normal);
+				const double prod2_1 = ray1.dot(normal);
+				const double prod2_2 = ray2.dot(normal);
+				if (!std::isfinite(prod1) || !std::isfinite(prod2_1) || !std::isfinite(prod2_2) ||
+					std::abs(prod2_1) <= LINE_plane_sin_min * cv::norm(ray1) * nNorm ||
+					std::abs(prod2_2) <= LINE_plane_sin_min * cv::norm(ray2) * nNorm)
+					continue;
 
-				cv::Point3d p1(interPoint1.at<float>(0), interPoint1.at<float>(1), interPoint1.at<float>(2));
-				cv::Point3d p2(interPoint2.at<float>(0), interPoint2.at<float>(1), interPoint2.at<float>(2));
+				const double s1 = -(prod1 / prod2_1);
+				const double s2 = -(prod1 / prod2_2);
+				if (!std::isfinite(s1) || !std::isfinite(s2) ||
+					s1 < 0.2 || s1 > 3.0 || s2 < 0.2 || s2 > 3.0)
+					continue;
+
+				const cv::Vec3d ip1 = cen1 + s1 * ray1;
+				const cv::Vec3d ip2 = cen1 + s2 * ray2;
+				if (!std::isfinite(ip1[0]) || !std::isfinite(ip1[1]) || !std::isfinite(ip1[2]) ||
+					!std::isfinite(ip2[0]) || !std::isfinite(ip2[1]) || !std::isfinite(ip2[2]))
+					continue;
+
+				cv::Point3d p1(ip1[0], ip1[1], ip1[2]);
+				cv::Point3d p2(ip2[0], ip2[1], ip2[2]);
 
 				double score = 0;
-				validateInImage(p1, p2, imgInfo.cameras, imgInfo.lines, spaceRec.camid.row(l3id),
-					spaceRec.lineid.row(l3id), spaceRec.clusters.row(l3id), spaceRec.counters.at<float>(l3id), param.projdis,
+				validateInImage(p1, p2, imgInfo.cameras, imgInfo.centers, imgInfo.lines, spaceRec.camid.row(l3id),
+					spaceRec.lineid.row(l3id), spaceRec.clusters.row(l3id), static_cast<int>(spaceRec.counters.at<float>(l3id)), param.projdis,
 					score);
+				if (score <= 0.0) continue;
 
+				std::lock_guard<std::mutex> lk(refLocks[l3id & 255]);
 				if (refLines.at<float>(l3id, 0) < score) {
-					cv::Mat l = (cv::Mat_<float>(1, 10) << score, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, plane.at<float>(0), plane.at<float>(1), plane.at<float>(2));
-					l.row(0).copyTo(refLines.row(l3id));
+					float* dst = refLines.ptr<float>(l3id);
+					dst[0] = static_cast<float>(score);
+					dst[1] = static_cast<float>(p1.x);
+					dst[2] = static_cast<float>(p1.y);
+					dst[3] = static_cast<float>(p1.z);
+					dst[4] = static_cast<float>(p2.x);
+					dst[5] = static_cast<float>(p2.y);
+					dst[6] = static_cast<float>(p2.z);
+					dst[7] = static_cast<float>(normal[0]);
+					dst[8] = static_cast<float>(normal[1]);
+					dst[9] = static_cast<float>(normal[2]);
 				}
-
 			}
-
 		}
-
-
 	}
 	auto end = std::chrono::high_resolution_clock::now();
 	auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
@@ -1535,7 +1593,7 @@ cv::Mat coplanarRef(IMG_INFO imgInfo, SPACE_REC spaceRec, PARAMS param) {
 	return refLines;
 }
 
-void divideSpaceLine(cv::Mat& r_control3D, cv::Mat& r_reviseID, cv::Mat colinearRef, cv::Mat planeRef) {
+void divideSpaceLine(cv::Mat& r_control3D, cv::Mat& r_reviseID, const cv::Mat& colinearRef, const cv::Mat& planeRef) {
 	std::cout << std::endl;
 	std::cout << "Start Divide Space Line:..." << std::endl;
 	auto start = std::chrono::high_resolution_clock::now();
@@ -1582,7 +1640,18 @@ void divideSpaceLine(cv::Mat& r_control3D, cv::Mat& r_reviseID, cv::Mat colinear
 	std::cout << "End Divide Space Line, time use: " << duration / 1000.0 << "s" << std::endl;
 }
 
-cv::Mat lineGrow1(IMG_INFO imgInfo, SPACE_REC spaceRec, cv::Mat control3D, cv::Mat reviseID, PARAMS param) {
+namespace {
+void safeLineKnn(const cv::Mat& samples, const cv::Mat& queries, cv::Mat& ids, cv::Mat& distances, int requested) {
+    const int k=std::min(requested,samples.rows);
+    if(k<=0 || queries.empty()) {ids.release();distances.release();return;}
+    if(!cv::checkRange(samples) || !cv::checkRange(queries)) throw std::runtime_error("Nonfinite 3D KNN input");
+    try {cv::flann::Index tree(samples,cv::flann::KDTreeIndexParams(6)); tree.knnSearch(queries,ids,distances,k,cv::flann::SearchParams(64));}
+    catch(const cv::Exception&) {cv::flann::Index tree(samples,cv::flann::LinearIndexParams());tree.knnSearch(queries,ids,distances,k,cv::flann::SearchParams());}
+}
+}
+
+cv::Mat lineGrow1(const IMG_INFO& imgInfo, const SPACE_REC& spaceRec, const cv::Mat& control3D, const cv::Mat& reviseID, PARAMS param) {
+	if (control3D.empty() || reviseID.empty()) return cv::Mat::zeros(spaceRec.lines3D.rows, 7, CV_32FC1);
 	cv::Mat reviseline;
 
 	for (int i = 0; i < reviseID.rows; i++) {
@@ -1595,32 +1664,35 @@ cv::Mat lineGrow1(IMG_INFO imgInfo, SPACE_REC spaceRec, cv::Mat control3D, cv::M
 
 	cv::Mat vecDist, vecIndx;
 	cv::flann::KDTreeIndexParams  indexParams(6);
-	cv::flann::Index kdtree(searchMat, indexParams);
+	
 
 	cv::flann::SearchParams knn_params(64);
 
 	int knnum = 20;
-	if (knnum >= reviseline.rows)
-		knnum = reviseline.rows;
+	knnum = std::min(knnum, searchMat.rows);
 
-	kdtree.knnSearch(queriesMat, vecIndx, vecDist, knnum, knn_params);
+	safeLineKnn(searchMat, queriesMat, vecIndx, vecDist, knnum);
 
 	cv::Mat reviseRes = cv::Mat::zeros(spaceRec.lines3D.rows, 7, CV_32FC1);
 
+#pragma omp parallel for schedule(dynamic, 1)
 	for (int i = 0; i < reviseID.rows; i++) {
-		cv::Mat l3d1 = spaceRec.lines3D.row(reviseID.at<float>(i, 0));
+		const int revRow = static_cast<int>(reviseID.at<float>(i, 0));
+		cv::Mat l3d1 = spaceRec.lines3D.row(revRow);
 		cv::Mat vec1 = l3d1.colRange(0, 3) - l3d1.colRange(3, 6);
 		double maxscore = 0;
 		cv::Point3d mp1, mp2;
 		for (int j = 0; j < vecIndx.cols; j++) {
 			int idbase = vecIndx.at<int>(i, j);
 			cv::Mat vec2 = vecs.row(idbase);
-			if (std::acos(std::abs(vec1.dot(vec2)) / cv::norm(vec1) / cv::norm(vec2)) < param.growAng)
+			const double denom = cv::norm(vec1) * cv::norm(vec2);
+			if (denom <= 0.0) continue;
+			if (std::acos(std::clamp(std::abs(vec1.dot(vec2)) / denom, -1.0, 1.0)) < param.growAng)
 			{
 				//double score = 0.0;
 				cv::Point3d p1(0, 0, 0);
 				cv::Point3d p2(0, 0, 0);
-				double score = nlopt_vecRefine3(imgInfo, spaceRec, reviseID.at<float>(i, 0), vec2, param, "par", p1, p2);
+				double score = nlopt_vecRefine3(imgInfo, spaceRec, revRow, vec2, param, "par", p1, p2);
 				if (score > maxscore)
 				{
 					maxscore = score;
@@ -1631,15 +1703,21 @@ cv::Mat lineGrow1(IMG_INFO imgInfo, SPACE_REC spaceRec, cv::Mat control3D, cv::M
 		}
 
 		if (maxscore > 0) {
-			cv::Mat l = (cv::Mat_<float>(1, 7) << maxscore, mp1.x, mp1.y, mp1.z, mp2.x, mp2.y, mp2.z);
-			l.row(0).copyTo(reviseRes.row(reviseID.at<float>(i, 0)));
+			float* dst = reviseRes.ptr<float>(revRow);
+			dst[0] = static_cast<float>(maxscore);
+			dst[1] = static_cast<float>(mp1.x);
+			dst[2] = static_cast<float>(mp1.y);
+			dst[3] = static_cast<float>(mp1.z);
+			dst[4] = static_cast<float>(mp2.x);
+			dst[5] = static_cast<float>(mp2.y);
+			dst[6] = static_cast<float>(mp2.z);
 		}
-
 	}
 	return reviseRes;
 }
 
-cv::Mat lineGrow2(IMG_INFO imgInfo, SPACE_REC spaceRec, cv::Mat revised3D, cv::Mat reviseID, PARAMS param) {
+cv::Mat lineGrow2(const IMG_INFO& imgInfo, const SPACE_REC& spaceRec, const cv::Mat& revised3D, const cv::Mat& reviseID, PARAMS param) {
+	if (revised3D.empty() || reviseID.empty()) return cv::Mat::zeros(spaceRec.lines3D.rows, 7, CV_32FC1);
 	cv::Mat reviseline;
 	cv::Mat baseline = revised3D;
 	for (int i = 0; i < reviseID.rows; i++) {
@@ -1651,27 +1729,31 @@ cv::Mat lineGrow2(IMG_INFO imgInfo, SPACE_REC spaceRec, cv::Mat revised3D, cv::M
 
 	cv::Mat vecDist, vecIndx;
 	cv::flann::KDTreeIndexParams  indexParams(6);
-	cv::flann::Index kdtree(searchMat, indexParams);
+	
 
 	cv::flann::SearchParams knn_params(64);
-	kdtree.knnSearch(queriesMat, vecIndx, vecDist, 20, knn_params);
-	int count = 0;
+	safeLineKnn(searchMat, queriesMat, vecIndx, vecDist, 20);
+	std::atomic<int> count{ 0 };
 	double threshold = 3.141592653589793 / 2 - param.growAng;
 
 	cv::Mat reviseRes = cv::Mat::zeros(spaceRec.lines3D.rows, 7, CV_32FC1);
+#pragma omp parallel for schedule(dynamic, 1)
 	for (int i = 0; i < reviseID.rows; i++) {
-		cv::Mat l3d1 = spaceRec.lines3D.row(reviseID.at<float>(i, 0));
+		const int revRow = static_cast<int>(reviseID.at<float>(i, 0));
+		cv::Mat l3d1 = spaceRec.lines3D.row(revRow);
 		cv::Mat vec1 = l3d1.colRange(0, 3) - l3d1.colRange(3, 6);
 		double maxscore = 0;
 		cv::Point3d mp1, mp2;
 		for (int j = 0; j < vecIndx.cols; j++) {
 			int idbase = vecIndx.at<int>(i, j);
 			cv::Mat planeVec = baseline.row(idbase).colRange(6, baseline.cols);
-			if (std::acos(std::abs(vec1.dot(planeVec)) / cv::norm(vec1) / cv::norm(planeVec)) > threshold) {
+			const double denom = cv::norm(vec1) * cv::norm(planeVec);
+			if (denom <= 0.0) continue;
+			if (std::acos(std::clamp(std::abs(vec1.dot(planeVec)) / denom, -1.0, 1.0)) > threshold) {
 				//double score = 0.0;
 				cv::Point3d p1(0, 0, 0);
 				cv::Point3d p2(0, 0, 0);
-				double score = nlopt_vecRefine3(imgInfo, spaceRec, reviseID.at<float>(i, 0), planeVec, param, "var", p1, p2);
+				double score = nlopt_vecRefine3(imgInfo, spaceRec, revRow, planeVec, param, "var", p1, p2);
 				if (score > maxscore) {
 					maxscore = score;
 					mp1 = p1;
@@ -1681,16 +1763,21 @@ cv::Mat lineGrow2(IMG_INFO imgInfo, SPACE_REC spaceRec, cv::Mat revised3D, cv::M
 		}
 
 		if (maxscore == 0) continue;
-		count++;
-		cv::Mat l = (cv::Mat_<float>(1, 7) << maxscore, mp1.x, mp1.y, mp1.z, mp2.x, mp2.y, mp2.z);
-		l.row(0).copyTo(reviseRes.row(reviseID.at<float>(i, 0)));
-
+		++count;
+		float* dst = reviseRes.ptr<float>(revRow);
+		dst[0] = static_cast<float>(maxscore);
+		dst[1] = static_cast<float>(mp1.x);
+		dst[2] = static_cast<float>(mp1.y);
+		dst[3] = static_cast<float>(mp1.z);
+		dst[4] = static_cast<float>(mp2.x);
+		dst[5] = static_cast<float>(mp2.y);
+		dst[6] = static_cast<float>(mp2.z);
 	}
-	std::cout << "lineGrow2  " << count << std::endl;
+	std::cout << "lineGrow2  " << count.load() << std::endl;
 	return reviseRes;
 }
 
-cv::Mat extractMaxLine(cv::Mat line1, cv::Mat line2) {
+cv::Mat extractMaxLine(const cv::Mat& line1, const cv::Mat& line2) {
 	cv::Mat lineRef;
 	cv::Mat	oneLine = cv::Mat(1, line1.cols, CV_32FC1);
 	int cc = 0;
@@ -1724,125 +1811,174 @@ cv::Mat extractMaxLine(cv::Mat line1, cv::Mat line2) {
 	return lineRef;
 }
 
-void medianPt(std::vector<cv::Vec3d>O1, std::vector<cv::Vec3d> O2, cv::Mat& st, cv::Mat& ed) {
-	double max_len = -999;
-	for (int i = 0; i < O1.size(); i++) {
-		for (int j = 0; j < O2.size(); j++) {
-			if (cv::norm(O1[i] - O2[j]) > max_len) {
-				max_len = cv::norm(O1[i] - O2[j]);
-				st.at<float>(0, 0) = O1[i][0];
-				st.at<float>(0, 1) = O1[i][1];
-				st.at<float>(0, 2) = O1[i][2];
+inline bool medianPtFast(const std::vector<cv::Vec3d>& O1, const std::vector<cv::Vec3d>& O2, const cv::Vec3d& p1, const cv::Vec3d& p2, float* out6) {
+	if (O1.empty() || O2.empty()) return false;
+	const cv::Vec3d dir = p2 - p1;
+	const double dirLen = cv::norm(dir);
+	if (!(dirLen > 1e-12) || !std::isfinite(dirLen)) return false;
+	const cv::Vec3d u = dir * (1.0 / dirLen);
 
-				ed.at<float>(0, 0) = O2[j][0];
-				ed.at<float>(0, 1) = O2[j][1];
-				ed.at<float>(0, 2) = O2[j][2];
-			}
-		}
+	std::vector<double> t1s, t2s;
+	t1s.reserve(O1.size());
+	t2s.reserve(O2.size());
+	for (const auto& pt : O1) t1s.push_back((pt - p1).dot(u));
+	for (const auto& pt : O2) t2s.push_back((pt - p1).dot(u));
+
+	const double med1 = median(t1s);
+	const double med2 = median(t2s);
+	if (!std::isfinite(med1) || !std::isfinite(med2) || std::abs(med2 - med1) <= 1e-6)
+		return false;
+
+	const cv::Vec3d outSt = p1 + med1 * u;
+	const cv::Vec3d outEd = p1 + med2 * u;
+	for (int k = 0; k < 3; ++k) {
+		if (!std::isfinite(outSt[k]) || !std::isfinite(outEd[k])) return false;
+		out6[k] = static_cast<float>(outSt[k]);
+		out6[3 + k] = static_cast<float>(outEd[k]);
 	}
+	const double dx = static_cast<double>(out6[0]) - out6[3];
+	const double dy = static_cast<double>(out6[1]) - out6[4];
+	const double dz = static_cast<double>(out6[2]) - out6[5];
+	return (dx * dx + dy * dy + dz * dz) > 0.0;
 }
 
-void reconstructLine(std::vector<double> x, cv::Mat cen, cv::Mat ray1, cv::Mat ray2, IMG_INFO imgInfo, cv::Mat camids, cv::Mat lineids, int counters, cv::Mat clusters,
-	double& err, cv::Mat& st, cv::Mat& ed) {
-	cv::Mat p1 = cen + ray1 * x[0];
-	cv::Mat p2 = cen + ray2 * x[1];
-	cv::Mat vecp1p2 = p1 - p2;
+inline bool reconstructLineFast(const float* line3d, const IMG_INFO& imgInfo,
+	const std::vector<cv::Matx33f>& camInvs, const std::vector<cv::Vec3d>& camCenters,
+	const float* camPtr, const float* linePtr, const float* cluPtr, int counters,
+	double maxRayLineDist, float* out6, std::vector<cv::Vec3d>& O1, std::vector<cv::Vec3d>& O2) {
+	const int numCams = static_cast<int>(camCenters.size());
+	const int cam0 = static_cast<int>(camPtr[0]);
+	const int cam1 = static_cast<int>(camPtr[1]);
+	if (cam0 < 0 || cam0 >= numCams || cam1 < 0 || cam1 >= numCams ||
+		cam0 >= static_cast<int>(imgInfo.cameras.size()) || cam1 >= static_cast<int>(imgInfo.cameras.size()))
+		return false;
+	const cv::Vec3d& cen0 = camCenters[cam0];
+	const cv::Vec3d r1(static_cast<double>(line3d[0]) - cen0[0], static_cast<double>(line3d[1]) - cen0[1], static_cast<double>(line3d[2]) - cen0[2]);
+	const cv::Vec3d r2(static_cast<double>(line3d[3]) - cen0[0], static_cast<double>(line3d[4]) - cen0[1], static_cast<double>(line3d[5]) - cen0[2]);
+	const double d1 = cv::norm(r1);
+	const double d2 = cv::norm(r2);
+	if (!(d1 > 0.0) || !(d2 > 0.0) || !std::isfinite(d1) || !std::isfinite(d2))
+		return false;
+	const cv::Vec3d p1 = cen0 + r1;
+	const cv::Vec3d p2 = cen0 + r2;
+	const cv::Vec3d pDir = p2 - p1;
+	const double origLen = cv::norm(pDir);
+	if (!(origLen > 1e-9) || !std::isfinite(origLen))
+		return false;
+
+	O1.clear();
+	O2.clear();
 	int cc = 0;
-	err = 0;
-	std::vector<cv::Vec3d> O1, O2;
-	double threshold = 5.0 * 3.141592653589793 / 180.0;
-
-	for (int i = 0; i < counters; i++) {
-		if (clusters.at<float>(0, i) == 0) continue;
-
-		cv::Mat centers = imgInfo.centers[camids.at<float>(0, i)];
-		cv::Mat P = imgInfo.cameras[camids.at<float>(0, i)];
-		cv::Mat line = imgInfo.lines[camids.at<float>(0, i)].row(lineids.at<float>(0, i));
-
-		cv::Mat ray1, ray2, l1, l2;
-		l1 = (cv::Mat_<float>(1, 3) << line.at<float>(0, 0), line.at<float>(0, 1), 1);
-		l2 = (cv::Mat_<float>(1, 3) << line.at<float>(0, 2), line.at<float>(0, 3), 1);
-		cv::Mat A = P.rowRange(0, 3).colRange(0, 3);
-		cv::solve(A, l1.t(), ray1, cv::DECOMP_SVD);
-		cv::solve(A, l2.t(), ray2, cv::DECOMP_SVD);
-
-		//if (std::acos(std::abs(vecp1p2.dot(ray1.t())) / cv::norm(vecp1p2) / cv::norm(ray1)) < threshold) continue;
-		//if (std::acos(std::abs(vecp1p2.dot(ray2.t())) / cv::norm(vecp1p2) / cv::norm(ray2)) < threshold) continue;
+	for (int i = 0; i < counters; ++i) {
+		if (cluPtr[i] == 0) continue;
+		const int cid = static_cast<int>(camPtr[i]);
+		if (cid < 0 || cid >= numCams || cid >= static_cast<int>(imgInfo.cameras.size())) continue;
+		const int lid = static_cast<int>(linePtr[i]);
+		if (lid < 0 || lid >= imgInfo.lines[cid].rows) continue;
+		const cv::Vec3d& ceni = camCenters[cid];
+		const float* lp = imgInfo.lines[cid].ptr<float>(lid);
+		const cv::Vec3f r1f = camInvs[cid] * cv::Vec3f(lp[0], lp[1], 1.0f);
+		const cv::Vec3f r2f = camInvs[cid] * cv::Vec3f(lp[2], lp[3], 1.0f);
+		const cv::Vec3d ray1(r1f[0], r1f[1], r1f[2]);
+		const cv::Vec3d ray2(r2f[0], r2f[1], r2f[2]);
 
 		cv::Vec3d oo1, oo2;
 		double dist = 0.0;
-		cv::Mat ll;
-		cv::hconcat(p1, p2, ll);
-		line2lineDist(ll, centers, centers + ray1.t(), oo1, oo2, dist);
-		O1.push_back(oo1);
-		err += dist;
-
-		line2lineDist(ll, centers, centers + ray2.t(), oo1, oo2, dist);
-		O2.push_back(oo1);
-		err += dist;
-		cc++;
-
+		if (sinAngleVecs(pDir, ray1) >= LINE_RAY_SIN_MIN) {
+			line2lineDistFast(p1, p2, ceni, ceni + ray1, oo1, oo2, dist);
+			if (std::isfinite(dist) && dist <= maxRayLineDist &&
+				std::isfinite(oo1[0]) && std::isfinite(oo1[1]) && std::isfinite(oo1[2]) &&
+				cameraDepth(imgInfo.cameras[cid], oo1) > 1e-3 &&
+				cameraDepth(imgInfo.cameras[cid], oo2) > 1e-3) {
+				O1.push_back(oo1);
+			}
+		}
+		if (sinAngleVecs(pDir, ray2) >= LINE_RAY_SIN_MIN) {
+			line2lineDistFast(p1, p2, ceni, ceni + ray2, oo1, oo2, dist);
+			if (std::isfinite(dist) && dist <= maxRayLineDist &&
+				std::isfinite(oo1[0]) && std::isfinite(oo1[1]) && std::isfinite(oo1[2]) &&
+				cameraDepth(imgInfo.cameras[cid], oo1) > 1e-3 &&
+				cameraDepth(imgInfo.cameras[cid], oo2) > 1e-3) {
+				O2.push_back(oo1);
+			}
+		}
+		++cc;
 	}
 
-	if (cc == 0) return;
-	medianPt(O1, O2, st, ed);
-	err = err / cc;
+	if (cc == 0 || O1.empty() || O2.empty()) return false;
+	if (!medianPtFast(O1, O2, p1, p2, out6)) return false;
+
+	const cv::Vec3d outSt(out6[0], out6[1], out6[2]);
+	const cv::Vec3d outEd(out6[3], out6[4], out6[5]);
+	if (cameraDepth(imgInfo.cameras[cam0], outSt) <= 1e-3 ||
+		cameraDepth(imgInfo.cameras[cam0], outEd) <= 1e-3 ||
+		cameraDepth(imgInfo.cameras[cam1], outSt) <= 1e-3 ||
+		cameraDepth(imgInfo.cameras[cam1], outEd) <= 1e-3)
+		return false;
+	const double newLen = cv::norm(outEd - outSt);
+	if (!(newLen > 1e-6) || !std::isfinite(newLen) || newLen > 3.0 * origLen)
+		return false;
+	return true;
 }
 
-void reconstruct(cv::Mat line3d, IMG_INFO imageInfo, cv::Mat camid, cv::Mat lineid, int counters, cv::Mat clusters, double& err, cv::Mat& st, cv::Mat& ed) {
-	int cam1 = camid.at<float>(0, 0);
-	cv::Mat cen1 = imageInfo.centers[cam1];
-
-	cv::Mat ray1 = line3d.colRange(0, 3) - cen1;
-	double d1 = cv::norm(ray1);
-	ray1 = ray1 / d1;
-
-	cv::Mat ray2 = line3d.colRange(3, 6) - cen1;
-	double d2 = cv::norm(ray2);
-	ray2 = ray2 / d2;
-
-	std::vector<double> x = { d1,d2 };
-	reconstructLine(x, cen1, ray1, ray2, imageInfo, camid, lineid, counters, clusters, err, st, ed);
-}
-
-cv::Mat multiReconstruction(cv::Mat lines3D, IMG_INFO imgInfo, SPACE_REC spaceRec, PARAMS param) {
+cv::Mat multiReconstruction(cv::Mat lines3D, const IMG_INFO& imgInfo, const SPACE_REC& spaceRec, PARAMS param) {
+	if (lines3D.empty() || lines3D.rows < 2) return lines3D;
 	cv::Mat midp = (lines3D.colRange(1, 4) + lines3D.colRange(4, 7)) / 2;
 	cv::Mat vecs = lines3D.colRange(1, 4) - lines3D.colRange(4, 7);
 
 	cv::Mat vecDist, vecIndx;
-	cv::flann::KDTreeIndexParams indexParams(6);
-	cv::flann::Index kdtree(midp, indexParams);
+	safeLineKnn(midp, midp, vecIndx, vecDist, int(param.colinearNum)+1);
 
-	cv::flann::SearchParams knn_params(64);
-	kdtree.knnSearch(midp, vecIndx, vecDist, param.colinearNum + 1, knn_params);
+	const int numCams = static_cast<int>(imgInfo.cameras.size());
+	std::vector<cv::Matx33f> camInvs(numCams);
+	std::vector<cv::Vec3d> camCenters(numCams);
+	for (int c = 0; c < numCams; ++c) {
+		cv::Mat invA;
+		cv::invert(imgInfo.cameras[c].rowRange(0, 3).colRange(0, 3), invA, cv::DECOMP_SVD);
+		for (int r = 0; r < 3; ++r)
+			for (int k = 0; k < 3; ++k)
+				camInvs[c](r, k) = invA.at<float>(r, k);
+		const cv::Mat& cen = imgInfo.centers[c];
+		camCenters[c] = cv::Vec3d(cen.at<float>(0, 0), cen.at<float>(0, 1), cen.at<float>(0, 2));
+	}
 
-	vecIndx = vecIndx.colRange(1, vecIndx.cols);
-	cv::Mat gorwMark = cv::Mat::zeros(lines3D.rows, 1, CV_32FC1);
+	const double maxRayLineDist = param.dist3D > 0.0 ? std::max(1.0, 6.0 * param.dist3D) : 5.0;
+	const int nRows = lines3D.rows;
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int i = 0; i < nRows; i++) {
+		const float* v1 = vecs.ptr<float>(i);
+		const double n1 = std::sqrt(static_cast<double>(v1[0]) * v1[0] + static_cast<double>(v1[1]) * v1[1] + static_cast<double>(v1[2]) * v1[2]);
+		if (!(n1 > 0.0)) continue;
 
-	for (int i = 0; i < lines3D.rows; i++) {
-		cv::Mat vec1 = vecs.row(i);
-		int id1 = lines3D.at<float>(i, 0);
-		int cc = 0;
-		for (int j = 0; j < vecIndx.cols; j++) {
-			int id2 = vecIndx.at<int>(i, j);
-			cv::Mat vec2 = vecs.row(id2);
-			if (std::acos(vec1.dot(vec2) / cv::norm(vec1) / cv::norm(vec2)) > param.maxAng) continue;
+		const int* knnRow = vecIndx.ptr<int>(i);
+		int cc = 0, checked = 0;
+		for (int j = 0; j < vecIndx.cols && checked < int(param.colinearNum); ++j) {
+			const int id2 = knnRow[j];
+			if (id2 == i) continue;
+			++checked;
+			const float* v2 = vecs.ptr<float>(id2);
+			const double n2 = std::sqrt(static_cast<double>(v2[0]) * v2[0] + static_cast<double>(v2[1]) * v2[1] + static_cast<double>(v2[2]) * v2[2]);
+			const double denom = n1 * n2;
+			if (denom <= 0.0) continue;
+			const double dotVal = std::abs(static_cast<double>(v1[0]) * v2[0] + static_cast<double>(v1[1]) * v2[1] + static_cast<double>(v1[2]) * v2[2]);
+			if (std::acos(std::clamp(dotVal / denom, -1.0, 1.0)) > param.maxAng) continue;
 			cc++;
 		}
 		if (cc < param.longLineNum) continue;
-		gorwMark.at<float>(i, 0) = 1;
 
-		double err;
-		cv::Mat sted = cv::Mat::zeros(1, 6, CV_32FC1);
-		reconstruct(lines3D.row(i).colRange(1, lines3D.cols), imgInfo, spaceRec.camid.row(id1), spaceRec.lineid.row(id1),
-			spaceRec.counters.at<float>(id1, 0), spaceRec.clusters.row(id1), err, sted.colRange(0, 3), sted.colRange(3, 6));
-		sted.row(0).copyTo(lines3D.row(i).colRange(1, lines3D.cols));
-		//cv::Mat s = cv::hconcat(
-
+		float* dstRow = lines3D.ptr<float>(i);
+		const int id1 = static_cast<int>(dstRow[0]);
+		if (id1 < 0 || id1 >= spaceRec.counters.rows) continue;
+		float out6[6];
+		std::vector<cv::Vec3d> O1, O2;
+		if (reconstructLineFast(dstRow + 1, imgInfo, camInvs, camCenters,
+			spaceRec.camid.ptr<float>(id1), spaceRec.lineid.ptr<float>(id1), spaceRec.clusters.ptr<float>(id1),
+			static_cast<int>(spaceRec.counters.at<float>(id1, 0)), maxRayLineDist, out6, O1, O2)) {
+			for (int k = 0; k < 6; ++k) dstRow[1 + k] = out6[k];
+		}
 	}
 	return lines3D;
 }
-
 
 void lineCluster(SfMManager* sfm, MergeProcess* mergeProc) {
 	IMG_INFO imgInfo;
@@ -1860,8 +1996,10 @@ void lineCluster(SfMManager* sfm, MergeProcess* mergeProc) {
 		imgInfo.lines[i] = sfm->getImageLines(i);
 	}
 
-
-
+    if (std::none_of(mergeProc->camsID.begin(), mergeProc->camsID.end(), [](const auto& group){ return !group.empty(); })) {
+        exportLineResults(sfm->outFolder, cv::Mat(), spaceRec, imgInfo.lines, *sfm->allImageNames());
+        return;
+    }
 	size_t maxCounters = 0;
 	size_t zeroCount = 0;
 	for (int i = 0; i < mergeProc->camsID.size(); i++) {
@@ -1898,17 +2036,27 @@ void lineCluster(SfMManager* sfm, MergeProcess* mergeProc) {
 		sfmInfo.pairID.at<float>(indx, 1) = sfmInfo.camID[indx].at<float>(0, 1) + 1;
 		indx++;
 	}
+	// The sweep results have been copied into sfmInfo and are no longer used.
+	std::vector<std::vector<std::vector<int>>>().swap(mergeProc->camsID);
+	std::vector<std::vector<std::vector<int>>>().swap(mergeProc->lineID);
 
 	// Satge 2: normBuild
-	//normalBuild(sfm->multiPoints, pairID, imgInfo, arrInfo);
-	//normalBuild(outputFolder, sfmInfo, imgInfo, arrInfo);
 	normalBuild(sfm->multiPoints, sfmInfo, imgInfo, arrInfo);
+	std::vector<cv::Mat>().swap(sfm->multiPoints);
 
 	// Satge 3: cluster
 	callAdaptiveLineCluster(sfmInfo, imgInfo, arrInfo, spaceRec);
+	std::vector<cv::Mat>().swap(sfmInfo.camID);
+	std::vector<cv::Mat>().swap(sfmInfo.lineID);
+	std::vector<cv::Mat>().swap(sfmInfo.counters);
+	sfmInfo.pairID.release();
 
 	param.dist3D = arrInfo.distmean;
 
+	if (spaceRec.lines3D.empty()) {
+        exportLineResults(sfm->outFolder, cv::Mat(), spaceRec, imgInfo.lines, *sfm->allImageNames());
+        return;
+    }
 	// Satge 4: colinear refine
 	cv::Mat colinearRef = colinearRefine(imgInfo, spaceRec, param);
 
@@ -1936,47 +2084,449 @@ void lineCluster(SfMManager* sfm, MergeProcess* mergeProc) {
 	cv::Mat lineref = extractMaxLine(revised3D2, revised3D3);
 
 	cv::Mat in;
-	cv::vconcat(control3D, lineref, in);
+	if (!control3D.empty() && !lineref.empty()) {
+		cv::vconcat(control3D, lineref, in);
+	}
+	else if (!control3D.empty()) {
+		in = control3D;
+	}
+	else {
+		in = lineref;
+	}
 
 	// Satge 10
 	cv::Mat lines3D = multiReconstruction(in, imgInfo, spaceRec, param);
 
-	// Satge 11
-	cv::Mat outMat = cv::Mat();
-	for (int i = 0; i < lines3D.rows; i++) {
-		if (lines3D.at<float>(i, 0) != 0) {
-			outMat.push_back(lines3D.row(i).colRange(1, 7));
+	// Final geometric sanity filter (cheirality, non-grazing ray angle, >=3 independent planes,
+	// visibility ratio, scale-invariant SfM bounds, 2D reprojection consistency, adaptive 3D SfM surface support,
+	// and collinear low-support rejection).
+	cv::Mat filteredLines3D;
+	if (!lines3D.empty()) {
+		bool hasBounds = false;
+		double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0, minZ = 0.0, maxZ = 0.0;
+		double medSfmZ = 0.0;
+		bool hasMedSfmZ = false;
+		const cv::Mat& sfmPts = sfm->points3DMat();
+		if (!sfmPts.empty() && sfmPts.rows >= 10 && sfmPts.cols >= 3 && sfmPts.type() == CV_32FC1) {
+			std::vector<double> xs, ys, zs;
+			xs.reserve(sfmPts.rows);
+			ys.reserve(sfmPts.rows);
+			zs.reserve(sfmPts.rows);
+			for (int r = 0; r < sfmPts.rows; ++r) {
+				const float* p = sfmPts.ptr<float>(r);
+				if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
+					xs.push_back(static_cast<double>(p[0]));
+					ys.push_back(static_cast<double>(p[1]));
+					zs.push_back(static_cast<double>(p[2]));
+				}
+			}
+			hasBounds = computeScaleInvariantBounds(xs, ys, zs, minX, maxX, minY, maxY, minZ, maxZ);
+			if (!zs.empty()) {
+				const size_t midZIdx = zs.size() / 2;
+				std::nth_element(zs.begin(), zs.begin() + midZIdx, zs.end());
+				medSfmZ = zs[midZIdx];
+				hasMedSfmZ = std::isfinite(medSfmZ);
+			}
 		}
-	}
 
-	outObj(sfm->outFolder + "\\elsrpp.obj", outMat);
-	std::string linesFile, camsFile, nameFile;
-	linesFile = sfm->outFolder + "\\spaceLines.txt";
-	camsFile = sfm->outFolder + "\\cams.txt";
-	nameFile = sfm->outFolder + "\\camName.txt";
-
-
-	std::ofstream nf;
-	nf.open(nameFile);
-	for (int i = 0; i < sfm->allImageNames()->size(); i++) {
-		nf << sfm->allImageNames()->at(i) << "\n";
-	}
-	nf.close();
-
-
-	std::ofstream lf; lf.open(linesFile);
-	std::ofstream cf; cf.open(camsFile);
-	for (int i = 0; i < lines3D.rows; i++) {
-		lf << lines3D.at<float>(i, 1) << " " << lines3D.at<float>(i, 2) << " " << lines3D.at<float>(i, 3)
-			<< " " << lines3D.at<float>(i, 4) << " " << lines3D.at<float>(i, 5) << " " << lines3D.at<float>(i, 6) << "\n";
-
-		int k = lines3D.at<float>(i, 0);
-		for (int j = 0; j < (int)spaceRec.counters.at<float>(k, 0); j++) {
-			cf << spaceRec.camid.at<float>(k, j) << " ";
+		const int numCams = static_cast<int>(imgInfo.cameras.size());
+		std::vector<int> imW(numCams, 0), imH(numCams, 0);
+		std::vector<const float*> camPtrs(numCams, nullptr);
+		std::vector<double> camFocalAlpha(numCams, 1.0);
+		std::vector<cv::Vec3d> camOptAxis(numCams, cv::Vec3d(0.0, 0.0, 0.0));
+		std::vector<cv::Vec3d> allCamCenters;
+		std::vector<double> allCamZs;
+		allCamCenters.reserve(numCams);
+		allCamZs.reserve(numCams);
+		double sumAbsOptZ = 0.0;
+		for (int c = 0; c < numCams; ++c) {
+			sfm->iImSize(c, imH[c], imW[c]);
+			camPtrs[c] = imgInfo.cameras[c].ptr<float>();
+			camFocalAlpha[c] = computeFocalDepthScale(camPtrs[c]);
+			camOptAxis[c] = computeCameraOpticalAxis(camPtrs[c]);
+			sumAbsOptZ += std::abs(camOptAxis[c][2]);
+			const cv::Mat& cen = imgInfo.centers[c];
+			const double cz = static_cast<double>(cen.at<float>(0, 2));
+			allCamCenters.emplace_back(cen.at<float>(0, 0), cen.at<float>(0, 1), cz);
+			if (std::isfinite(cz)) allCamZs.push_back(cz);
 		}
-		cf << "\n";
-	}
-	lf.close();
-	cf.close();
+		const double medCamStep = computeMedianCamStep(allCamCenters);
+		double medCamAlt = 0.0;
+		if (hasMedSfmZ && !allCamZs.empty() && numCams > 0 && (sumAbsOptZ / static_cast<double>(numCams)) > 0.4) {
+			const size_t midCamZIdx = allCamZs.size() / 2;
+			std::nth_element(allCamZs.begin(), allCamZs.begin() + midCamZIdx, allCamZs.end());
+			const double alt = allCamZs[midCamZIdx] - medSfmZ;
+			if (std::isfinite(alt) && alt > 1e-3) medCamAlt = alt;
+		}
 
+		const int nRows = lines3D.rows;
+		const double minMidRaySin = std::sin(3.0 * CV_PI / 180.0);
+		std::vector<uint8_t> keepFlags(nRows, 0);
+		std::vector<int> rowValidObs(nRows, 0);
+		std::vector<int> rowNVis(nRows, 0);
+		std::vector<double> rowVisRatio(nRows, 1.0);
+		std::vector<double> rowCamPerp(nRows, 1e9);
+		std::vector<double> rowMedReproj(nRows, 99.0);
+		std::vector<double> rowAbsVertSin(nRows, 0.0);
+		std::atomic<std::size_t> dropCheirality{ 0 }, dropGrazing{ 0 }, dropCoplanar{ 0 },
+			dropBounds{ 0 }, dropGeom{ 0 }, dropVisibility{ 0 }, dropReproj{ 0 }, dropDepthPlane{ 0 };
+
+#pragma omp parallel for schedule(dynamic, 256)
+		for (int r = 0; r < nRows; ++r) {
+			const float* row = lines3D.ptr<float>(r);
+			const int track = static_cast<int>(row[0]);
+			if (track < 0 || track >= spaceRec.counters.rows) { ++dropGeom; continue; }
+			const cv::Vec3d P1(row[1], row[2], row[3]);
+			const cv::Vec3d P2(row[4], row[5], row[6]);
+			if (!std::isfinite(P1[0]) || !std::isfinite(P1[1]) || !std::isfinite(P1[2]) ||
+				!std::isfinite(P2[0]) || !std::isfinite(P2[1]) || !std::isfinite(P2[2])) {
+				++dropGeom; continue;
+			}
+			const cv::Vec3d dir = P2 - P1;
+			const double dirNorm = cv::norm(dir);
+			if (!(dirNorm > 1e-6)) { ++dropGeom; continue; }
+			const double absVertSin = std::abs(dir[2]) / dirNorm;
+
+			if (hasBounds) {
+				if (P1[0] < minX || P1[0] > maxX || P1[1] < minY || P1[1] > maxY || P1[2] < minZ || P1[2] > maxZ ||
+					P2[0] < minX || P2[0] > maxX || P2[1] < minY || P2[1] > maxY || P2[2] < minZ || P2[2] > maxZ) {
+					++dropBounds; continue;
+				}
+			}
+
+			const int cnt = static_cast<int>(spaceRec.counters.at<float>(track, 0));
+			if (cnt < 3) { ++dropCheirality; continue; }
+			const float* cluPtr = spaceRec.clusters.ptr<float>(track);
+			const float* camPtr = spaceRec.camid.ptr<float>(track);
+			const float* linePtr = spaceRec.lineid.ptr<float>(track);
+			if (cluPtr[0] == 0.0f || cluPtr[1] == 0.0f) { ++dropCheirality; continue; }
+
+			const int c0 = static_cast<int>(camPtr[0]);
+			const int c1 = static_cast<int>(camPtr[1]);
+			if (c0 < 0 || c0 >= numCams || c1 < 0 || c1 >= numCams ||
+				cameraDepth(camPtrs[c0], P1) <= 1e-3 ||
+				cameraDepth(camPtrs[c0], P2) <= 1e-3 ||
+				cameraDepth(camPtrs[c1], P1) <= 1e-3 ||
+				cameraDepth(camPtrs[c1], P2) <= 1e-3) {
+				++dropCheirality; continue;
+			}
+
+			const cv::Vec3d mid = 0.5 * (P1 + P2);
+			double maxObsDepth = std::max(cameraDepth(camPtrs[c0], mid), cameraDepth(camPtrs[c1], mid));
+			std::vector<cv::Vec3d> validSupportCenters;
+			std::vector<int> validSlots;
+			validSupportCenters.reserve(std::max(0, cnt - 2));
+			validSlots.reserve(cnt);
+			validSlots.push_back(0);
+			validSlots.push_back(1);
+			for (int k = 2; k < cnt; ++k) {
+				if (cluPtr[k] == 0.0f) continue;
+				const int ck = static_cast<int>(camPtr[k]);
+				if (ck < 0 || ck >= numCams) continue;
+				if (cameraDepth(camPtrs[ck], P1) > 1e-3 &&
+					cameraDepth(camPtrs[ck], P2) > 1e-3) {
+					const cv::Mat& cenk = imgInfo.centers[ck];
+					validSupportCenters.emplace_back(cenk.at<float>(0, 0), cenk.at<float>(0, 1), cenk.at<float>(0, 2));
+					validSlots.push_back(k);
+					maxObsDepth = std::max(maxObsDepth, cameraDepth(camPtrs[ck], mid));
+				}
+			}
+			if (validSupportCenters.empty()) { ++dropCheirality; continue; }
+
+			const cv::Mat& cen0Mat = imgInfo.centers[c0];
+			const cv::Mat& cen1Mat = imgInfo.centers[c1];
+			const cv::Vec3d C0(cen0Mat.at<float>(0, 0), cen0Mat.at<float>(0, 1), cen0Mat.at<float>(0, 2));
+			const cv::Vec3d C1(cen1Mat.at<float>(0, 0), cen1Mat.at<float>(0, 1), cen1Mat.at<float>(0, 2));
+			const double sin0 = sinAngleVecs(dir, P1 - C0);
+			const double sin1 = sinAngleVecs(dir, P2 - C0);
+			if (sinAngleVecs(dir, mid - C0) < minMidRaySin || std::max(sin0, sin1) < LINE_RAY_SIN_MIN) {
+				++dropGrazing; continue;
+			}
+
+			double maxPlanePairSin = 0.0;
+			const int planeTier = planeSupportTier(P1, P2, C0, C1, validSupportCenters, LINE_MIN_THIRD_PLANE_SIN, 0.121869, &maxPlanePairSin);
+			if (planeTier == 0) {
+				++dropCoplanar; continue;
+			}
+
+			std::vector<cv::Vec3d> allValidCenters;
+			allValidCenters.reserve(2 + validSupportCenters.size());
+			allValidCenters.push_back(C0);
+			allValidCenters.push_back(C1);
+			allValidCenters.insert(allValidCenters.end(), validSupportCenters.begin(), validSupportCenters.end());
+
+			// View-direction-aware visibility check (excludes blind/back-facing oblique & nadir cameras).
+			std::vector<cv::Vec3d> obsAxes;
+			obsAxes.reserve(validSlots.size());
+			for (int slot : validSlots) {
+				const int ck = static_cast<int>(camPtr[slot]);
+				if (ck >= 0 && ck < numCams) obsAxes.push_back(camOptAxis[ck]);
+			}
+
+			const double maxVisDepth = 1.15 * maxObsDepth;
+			int nVis = 0;
+			int nVisAll = 0;
+			bool allVisNearNadir = true;
+			for (int c = 0; c < numCams; ++c) {
+				if (imW[c] <= 0 || imH[c] <= 0) continue;
+				const float* P = camPtrs[c];
+				const double z = static_cast<double>(P[8]) * mid[0] + static_cast<double>(P[9]) * mid[1] + static_cast<double>(P[10]) * mid[2] + static_cast<double>(P[11]);
+				if (!(z > 1e-2) || z > maxVisDepth || !std::isfinite(z)) continue;
+				const double invZ = 1.0 / z;
+				const double u = (static_cast<double>(P[0]) * mid[0] + static_cast<double>(P[1]) * mid[1] + static_cast<double>(P[2]) * mid[2] + static_cast<double>(P[3])) * invZ;
+				const double v = (static_cast<double>(P[4]) * mid[0] + static_cast<double>(P[5]) * mid[1] + static_cast<double>(P[6]) * mid[2] + static_cast<double>(P[7])) * invZ;
+				if (u >= 0.0 && u < static_cast<double>(imW[c]) && v >= 0.0 && v < static_cast<double>(imH[c])) {
+					++nVisAll;
+					if (std::abs(camOptAxis[c][2]) < 0.90)
+						allVisNearNadir = false;
+					if (isViewDirectionCompatible(camOptAxis[c], obsAxes, 0.819152))
+						++nVis;
+				}
+			}
+			if (shouldRejectTwoPlaneInterior(planeTier, allVisNearNadir, nVis, nVisAll)) {
+				++dropCoplanar; continue;
+			}
+			const int nValidObs = 2 + static_cast<int>(validSupportCenters.size());
+			const double visRatio = static_cast<double>(nValidObs) / static_cast<double>(std::max(1, nVis));
+			if (nVis >= 8 && (visRatio < 0.08 || (nValidObs <= 4 && visRatio < 0.12))) {
+				++dropVisibility; continue;
+			}
+
+			// 2D reprojection consistency check across valid selected observations.
+			std::vector<double> reprojErrs;
+			reprojErrs.reserve(validSlots.size());
+			int inlierViews = 0;
+			for (int slot : validSlots) {
+				const int ck = static_cast<int>(camPtr[slot]);
+				const int lid = static_cast<int>(linePtr[slot]);
+				if (ck < 0 || ck >= numCams || lid < 0 || lid >= imgInfo.lines[ck].rows || imgInfo.lines[ck].cols < 4)
+					continue;
+				const double err = computeLineReprojErrorPx(camPtrs[ck], P1, P2, imgInfo.lines[ck].ptr<float>(lid));
+				if (std::isfinite(err)) {
+					reprojErrs.push_back(err);
+					if (err <= 3.5) ++inlierViews;
+				}
+			}
+			if (reprojErrs.size() < 3 || inlierViews < 3) {
+				++dropReproj; continue;
+			}
+			const size_t midErrIdx = reprojErrs.size() / 2;
+			std::nth_element(reprojErrs.begin(), reprojErrs.begin() + midErrIdx, reprojErrs.end());
+			const double medReproj = reprojErrs[midErrIdx];
+			if (medReproj > 3.0) {
+				++dropReproj; continue;
+			}
+
+			// Exempt steep/vertical facade lines (pitch >= 45 deg) from 2D smooth-surface depth_plane rejection.
+			if (absVertSin < 0.707107) {
+				std::vector<double> depthSres;
+				std::vector<double> depthZscores;
+				double alphaSum = 0.0;
+				depthSres.reserve(validSlots.size());
+				depthZscores.reserve(validSlots.size());
+				for (int slot : validSlots) {
+					const int ck = static_cast<int>(camPtr[slot]);
+					const int lid = static_cast<int>(linePtr[slot]);
+					if (ck < 0 || ck >= numCams || lid < 0 || lid >= imgInfo.lines[ck].rows || imgInfo.lines[ck].cols < 14)
+						continue;
+					const float* l2d = imgInfo.lines[ck].ptr<float>(lid);
+					const double wHat = static_cast<double>(l2d[11]);
+					const double pMad = static_cast<double>(l2d[12]);
+					const float isSmooth = l2d[13];
+					if (isSmooth > 0.5f && std::isfinite(wHat) && wHat > 1e-3 && std::isfinite(pMad) && pMad >= 0.0) {
+						const double wLine = computeSegmentDepthAt2DPoint(camPtrs[ck], P1, P2, l2d[4], l2d[5]);
+						if (std::isfinite(wLine) && wLine > 1e-3) {
+							depthSres.push_back((wLine - wHat) / wHat);
+							depthZscores.push_back(std::abs(wLine - wHat) / std::max(pMad, 0.002 * camFocalAlpha[ck] * wHat));
+							alphaSum += camFocalAlpha[ck];
+						}
+					}
+				}
+				const double meanAlpha = depthSres.empty() ? 1.0 : (alphaSum / static_cast<double>(depthSres.size()));
+				if (shouldDropByMultiViewDepthPlane(depthSres, depthZscores, nValidObs, meanAlpha)) {
+					++dropDepthPlane; continue;
+				}
+			}
+
+			rowValidObs[r] = nValidObs;
+			rowNVis[r] = nVis;
+			rowVisRatio[r] = visRatio;
+			rowMedReproj[r] = medReproj;
+			rowAbsVertSin[r] = absVertSin;
+			rowCamPerp[r] = computeMaxPerpFromAxis(allValidCenters);
+			keepFlags[r] = 1;
+		}
+
+		// Pass 2: batch 3D SfM surface support & collinear low-support rejection (outside OpenMP).
+		std::vector<int> pass1Rows;
+		pass1Rows.reserve(nRows);
+		for (int r = 0; r < nRows; ++r) {
+			if (keepFlags[r]) pass1Rows.push_back(r);
+		}
+
+		std::size_t dropSfmSupport = 0;
+		std::size_t dropHoriz3D = 0;
+		std::size_t dropCollinear = 0;
+		double p50SfmDist = 0.0;
+		bool hasSfmDist = false;
+		std::vector<double> rowDmin(pass1Rows.size(), 0.0);
+		std::vector<double> rowDmed(pass1Rows.size(), 0.0);
+
+		if (!sfmPts.empty() && sfmPts.rows >= 100 && sfmPts.cols >= 3 && sfmPts.type() == CV_32FC1 && !pass1Rows.empty()) {
+			const int stride = std::max(1, sfmPts.rows / 1000000);
+			std::vector<cv::Vec3f> sampleVec;
+			sampleVec.reserve((sfmPts.rows + stride - 1) / stride);
+			for (int i = 0; i < sfmPts.rows; i += stride) {
+				const float* p = sfmPts.ptr<float>(i);
+				if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
+					sampleVec.emplace_back(p[0], p[1], p[2]);
+				}
+			}
+			if (sampleVec.size() >= 100) {
+				cv::Mat sfmSample(static_cast<int>(sampleVec.size()), 3, CV_32FC1, sampleVec.data());
+				cv::Mat queryPts(static_cast<int>(pass1Rows.size()) * 3, 3, CV_32FC1);
+				for (size_t idx = 0; idx < pass1Rows.size(); ++idx) {
+					const float* row = lines3D.ptr<float>(pass1Rows[idx]);
+					float* q0 = queryPts.ptr<float>(static_cast<int>(idx * 3 + 0));
+					float* q1 = queryPts.ptr<float>(static_cast<int>(idx * 3 + 1));
+					float* q2 = queryPts.ptr<float>(static_cast<int>(idx * 3 + 2));
+					q0[0] = row[1]; q0[1] = row[2]; q0[2] = row[3];
+					q1[0] = 0.5f * (row[1] + row[4]); q1[1] = 0.5f * (row[2] + row[5]); q1[2] = 0.5f * (row[3] + row[6]);
+					q2[0] = row[4]; q2[1] = row[5]; q2[2] = row[6];
+				}
+				cv::Mat nnIds, nnSqDists;
+				safeLineKnn(sfmSample, queryPts, nnIds, nnSqDists, 1);
+				if (!nnSqDists.empty() && nnSqDists.rows == queryPts.rows) {
+					std::vector<double> allDmed;
+					allDmed.reserve(pass1Rows.size());
+					for (size_t idx = 0; idx < pass1Rows.size(); ++idx) {
+						double ds[3] = {
+							std::sqrt(std::max(0.0f, nnSqDists.at<float>(static_cast<int>(idx * 3 + 0), 0))),
+							std::sqrt(std::max(0.0f, nnSqDists.at<float>(static_cast<int>(idx * 3 + 1), 0))),
+							std::sqrt(std::max(0.0f, nnSqDists.at<float>(static_cast<int>(idx * 3 + 2), 0)))
+						};
+						std::sort(ds, ds + 3);
+						rowDmin[idx] = ds[0];
+						rowDmed[idx] = ds[1];
+						if (std::isfinite(ds[1])) allDmed.push_back(ds[1]);
+					}
+					if (!allDmed.empty()) {
+						const size_t midIdx = allDmed.size() / 2;
+						std::nth_element(allDmed.begin(), allDmed.begin() + midIdx, allDmed.end());
+						p50SfmDist = allDmed[midIdx];
+						if (std::isfinite(p50SfmDist) && p50SfmDist > 1e-6) {
+							hasSfmDist = true;
+							for (size_t idx = 0; idx < pass1Rows.size(); ++idx) {
+								const int r = pass1Rows[idx];
+								const bool isNonCollinear = (medCamStep > 1e-6) && (rowCamPerp[r] >= 0.25 * medCamStep);
+								if (shouldDropBySfmSupport(rowDmin[idx], rowDmed[idx], rowValidObs[r], p50SfmDist,
+										rowMedReproj[r], isNonCollinear)) {
+									keepFlags[r] = 0;
+									++dropSfmSupport;
+								}
+							}
+						}
+					}
+				}
+
+				// Pass 2b: 3D local horizontal-surface consistency filter (removes floating zebra crossings
+				// and flat-roof periodic aliasing without touching vertical/tilted facades).
+				if (medCamAlt > 1e-3 && sfmSample.rows >= 20) {
+					const double horizMinD3 = std::max(0.002 * medCamAlt, hasSfmDist ? std::min(0.0030 * medCamAlt, 0.45 * p50SfmDist) : 0.0);
+					std::vector<int> horizPass1Idx;
+					horizPass1Idx.reserve(pass1Rows.size());
+					for (size_t idx = 0; idx < pass1Rows.size(); ++idx) {
+						const int r = pass1Rows[idx];
+						if (keepFlags[r] && rowAbsVertSin[r] < 0.34202 && rowDmin[idx] >= horizMinD3)
+							horizPass1Idx.push_back(static_cast<int>(idx));
+					}
+					if (!horizPass1Idx.empty()) {
+						const int nH = static_cast<int>(horizPass1Idx.size());
+						const int kXY = std::min(20, sfmSample.rows);
+						cv::Mat sfmXY = sfmSample.colRange(0, 2).clone();
+						cv::Mat qXY(nH * 3, 2, CV_32FC1);
+						for (int h = 0; h < nH; ++h) {
+							const int r = pass1Rows[horizPass1Idx[h]];
+							const float* row = lines3D.ptr<float>(r);
+							float* p0 = qXY.ptr<float>(h * 3 + 0);
+							float* p1 = qXY.ptr<float>(h * 3 + 1);
+							float* p2 = qXY.ptr<float>(h * 3 + 2);
+							p0[0] = row[1]; p0[1] = row[2];
+							p1[0] = 0.5f * (row[1] + row[4]); p1[1] = 0.5f * (row[2] + row[5]);
+							p2[0] = row[4]; p2[1] = row[5];
+						}
+						cv::Mat xyIds, xySqDists;
+						safeLineKnn(sfmXY, qXY, xyIds, xySqDists, kXY);
+						if (!xyIds.empty() && xyIds.rows == nH * 3 && xyIds.cols == kXY) {
+							std::atomic<std::size_t> horizDropCnt{ 0 };
+							const float* sfmData = sfmSample.ptr<float>();
+							const int* xyIdsData = xyIds.ptr<int>();
+#pragma omp parallel for schedule(dynamic, 256)
+							for (int h = 0; h < nH; ++h) {
+								const int p1i = horizPass1Idx[h];
+								const int r = pass1Rows[p1i];
+								const float* row = lines3D.ptr<float>(r);
+								const cv::Vec3d P1(row[1], row[2], row[3]);
+								const cv::Vec3d P2(row[4], row[5], row[6]);
+								if (shouldDropBy3DHorizontalSurface(P1, P2, rowDmin[p1i], sfmData,
+										xyIdsData + static_cast<size_t>(h) * 3 * kXY, kXY,
+										rowAbsVertSin[r], medCamAlt, hasSfmDist ? p50SfmDist : 0.0)) {
+									keepFlags[r] = 0;
+									++horizDropCnt;
+								}
+							}
+							dropHoriz3D = horizDropCnt.load();
+						}
+					}
+				}
+			}
+		}
+
+		if (medCamStep > 1e-6) {
+			for (size_t idx = 0; idx < pass1Rows.size(); ++idx) {
+				const int r = pass1Rows[idx];
+				if (!keepFlags[r]) continue;
+				if (shouldDropCollinearLowSupport(rowValidObs[r], rowCamPerp[r], medCamStep,
+					rowVisRatio[r], hasSfmDist, rowDmed[idx], p50SfmDist, rowAbsVertSin[r], rowNVis[r])) {
+					keepFlags[r] = 0;
+					++dropCollinear;
+				}
+			}
+		}
+
+		std::vector<int> keepRows;
+		keepRows.reserve(nRows);
+		for (int r = 0; r < nRows; ++r) {
+			if (keepFlags[r]) keepRows.push_back(r);
+		}
+		filteredLines3D.create(static_cast<int>(keepRows.size()), lines3D.cols, lines3D.type());
+		for (size_t i = 0; i < keepRows.size(); ++i) {
+			lines3D.row(keepRows[i]).copyTo(filteredLines3D.row(static_cast<int>(i)));
+		}
+		std::cout << "Final geometric filter: kept " << keepRows.size() << "/" << lines3D.rows
+			<< " lines (dropped geom=" << dropGeom.load()
+			<< ", bounds=" << dropBounds.load()
+			<< ", cheirality=" << dropCheirality.load()
+			<< ", grazing=" << dropGrazing.load()
+			<< ", coplanar=" << dropCoplanar.load()
+			<< ", visibility=" << dropVisibility.load()
+			<< ", reproj=" << dropReproj.load()
+			<< ", depth_plane=" << dropDepthPlane.load()
+			<< ", sfm_support=" << dropSfmSupport
+			<< ", horiz_3d=" << dropHoriz3D
+			<< ", collinear=" << dropCollinear
+			<< ", p50_sfm_dist=" << p50SfmDist
+			<< ", med_alt=" << medCamAlt << ")" << std::endl;
+	}
+
+	// Export geometry and selected observation metadata from the same row list.
+	const auto stats = exportLineResults(sfm->outFolder, filteredLines3D, spaceRec,
+	                                     imgInfo.lines, *sfm->allImageNames(), sfm->worldOrigin);
+	std::cout << "Exported " << stats.lines << " 3D lines with " << stats.observations
+	          << " selected observations; excluded " << stats.excludedObservations
+	          << " candidate observations" << std::endl;
+	if (stats.invalidGeometry || stats.insufficientSupport)
+		std::cout << "Skipped " << stats.invalidGeometry << " invalid geometries and "
+		          << stats.insufficientSupport << " tracks with insufficient selected views"
+		          << std::endl;
 }

@@ -1,6 +1,9 @@
 #include "math.h"
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 #include "BasicMath.h"
@@ -128,39 +131,113 @@ int boolPtinLine(float x, float y, float *lines, int i, int j, int size)
     if (ax * bx + ay * by < 0)
         return j;
 
-    return 0;
+    return -1;
 }
 
 void crossPT(float *lines, int size, float costhre, float dist, std::vector<LP> &lps)
 {
-    int i, j, k;
-    float veca[2];
-    float vecb[2];
+    if (size < 2)
+        return;
+
+    int k;
     LP lp;
 
-    float norma, normb, cost, cx, cy;
-    float dist_2 = dist * dist;
+    float cost, cx, cy;
+    const float dist_2 = dist * dist;
+    const float pad = std::max(dist, 0.0f) + 1.0f;
     float x3, y3, vx3, vy3;
 
-    int ptri, ptrj;
-
-    for (i = 0; i < size; i++)
+    struct LineMeta
     {
-        ptri = i * 7;
+        float vx, vy, norm;
+        float minx, maxx, miny, maxy;
+    };
+    std::vector<LineMeta> meta(size);
+    float gminx = std::numeric_limits<float>::max();
+    float gminy = std::numeric_limits<float>::max();
+    float gmaxx = -std::numeric_limits<float>::max();
+    float gmaxy = -std::numeric_limits<float>::max();
+    for (int i = 0; i < size; ++i)
+    {
+        const int ptr = i * 7;
+        const float x1 = lines[ptr], y1 = lines[ptr + 1], x2 = lines[ptr + 2], y2 = lines[ptr + 3];
+        LineMeta &m = meta[i];
+        m.vx = x1 - x2;
+        m.vy = y1 - y2;
+        m.norm = normM(m.vx, m.vy);
+        m.minx = std::min(x1, x2) - pad;
+        m.maxx = std::max(x1, x2) + pad;
+        m.miny = std::min(y1, y2) - pad;
+        m.maxy = std::max(y1, y2) + pad;
+        gminx = std::min(gminx, m.minx);
+        gminy = std::min(gminy, m.miny);
+        gmaxx = std::max(gmaxx, m.maxx);
+        gmaxy = std::max(gmaxy, m.maxy);
+    }
 
-        veca[0] = lines[ptri] - lines[ptri + 2];
-        veca[1] = lines[ptri + 1] - lines[ptri + 3];
-        norma = normM(veca[0], veca[1]);
+    const float spanX = std::max(1.0f, gmaxx - gminx);
+    const float spanY = std::max(1.0f, gmaxy - gminy);
+    const float cellSize = std::max({pad * 2.0f, 32.0f, spanX / 256.0f, spanY / 256.0f});
+    const int gridW = std::max(1, static_cast<int>(std::ceil(spanX / cellSize)) + 1);
+    const int gridH = std::max(1, static_cast<int>(std::ceil(spanY / cellSize)) + 1);
+    const float invCell = 1.0f / cellSize;
 
-        for (j = i + 1; j < size; j++)
+    std::vector<std::vector<int>> grid(static_cast<std::size_t>(gridW) * static_cast<std::size_t>(gridH));
+    for (int i = 0; i < size; ++i)
+    {
+        const LineMeta &m = meta[i];
+        const int gx0 = std::clamp(static_cast<int>((m.minx - gminx) * invCell), 0, gridW - 1);
+        const int gx1 = std::clamp(static_cast<int>((m.maxx - gminx) * invCell), 0, gridW - 1);
+        const int gy0 = std::clamp(static_cast<int>((m.miny - gminy) * invCell), 0, gridH - 1);
+        const int gy1 = std::clamp(static_cast<int>((m.maxy - gminy) * invCell), 0, gridH - 1);
+        for (int gy = gy0; gy <= gy1; ++gy)
         {
+            const int rowOff = gy * gridW;
+            for (int gx = gx0; gx <= gx1; ++gx)
+                grid[rowOff + gx].push_back(i);
+        }
+    }
 
-            ptrj = j * 7;
-            vecb[0] = lines[ptrj] - lines[ptrj + 2];
-            vecb[1] = lines[ptrj + 1] - lines[ptrj + 3];
+    std::vector<int> seen(size, 0);
+    int stamp = 0;
+    std::vector<int> candidates;
 
-            normb = normM(vecb[0], vecb[1]);
-            cost = dot(veca[0], veca[1], vecb[0], vecb[1]) / (norma * normb);
+    for (int i = 0; i < size; i++)
+    {
+        const int ptri = i * 7;
+        const LineMeta &mi = meta[i];
+        ++stamp;
+        candidates.clear();
+
+        const int gx0 = std::clamp(static_cast<int>((mi.minx - gminx) * invCell), 0, gridW - 1);
+        const int gx1 = std::clamp(static_cast<int>((mi.maxx - gminx) * invCell), 0, gridW - 1);
+        const int gy0 = std::clamp(static_cast<int>((mi.miny - gminy) * invCell), 0, gridH - 1);
+        const int gy1 = std::clamp(static_cast<int>((mi.maxy - gminy) * invCell), 0, gridH - 1);
+        for (int gy = gy0; gy <= gy1; ++gy)
+        {
+            const int rowOff = gy * gridW;
+            for (int gx = gx0; gx <= gx1; ++gx)
+            {
+                for (int j : grid[rowOff + gx])
+                {
+                    if (j <= i || seen[j] == stamp)
+                        continue;
+                    seen[j] = stamp;
+                    const LineMeta &mj = meta[j];
+                    if (mi.maxx < mj.minx || mj.maxx < mi.minx || mi.maxy < mj.miny || mj.maxy < mi.miny)
+                        continue;
+                    candidates.push_back(j);
+                }
+            }
+        }
+        std::sort(candidates.begin(), candidates.end());
+
+        for (int j : candidates)
+        {
+            const int ptrj = j * 7;
+            const LineMeta &mj = meta[j];
+
+            cost = dot(mi.vx, mi.vy, mj.vx, mj.vy) / (mi.norm * mj.norm);
 
             if (abs(cost) >= costhre)
                 continue;
@@ -175,7 +252,7 @@ void crossPT(float *lines, int size, float costhre, float dist, std::vector<LP> 
 
             // check if the intersection is in one line segment
             k = boolPtinLine(cx, cy, lines, i, j, size);
-            if (k)
+            if (k >= 0)
             {
                 // take the endpoint of k-th line
                 lp.i = i;
@@ -266,7 +343,7 @@ void callCrossPt(cv::Mat *lp_Mf, float *lines, int size, float costhre, float di
         b[0] = lps.at(i).x2 - lps.at(i).cx;
         b[1] = lps.at(i).y2 - lps.at(i).cy;
 
-        outlp[ind + 4] = acos(cos_vec(a, b));
+        outlp[ind + 4] = std::acos(std::clamp(cos_vec(a, b), -1.0f, 1.0f));
 
         id1 = lps.at(i).i;
         id2 = lps.at(i).j;
@@ -296,36 +373,96 @@ void callCrossPt(cv::Mat *lp_Mf, float *lines, int size, float costhre, float di
 
 void parallel_2lines(float *lines, int size, float costhre, float distmin, float distmax, cv::Mat &ppl_)
 {
-    float veca[2], vecb[2], linef[3], mid[2], intervec[2], intervec_mid[2], nearestPt[2];
-    float norma, normb;
+    if (size < 2)
+    {
+        ppl_.release();
+        return;
+    }
 
+    float veca[2], linef[3], mid[2], intervec[2], intervec_mid[2], nearestPt[2];
     float d1, d2;
+    const float pad = std::max(distmax, 0.0f) * 1.05f + 2.0f;
 
-    cv::Mat ppl;
-    cv::Mat ppl_cell(1, 6, CV_32FC1);
+    struct LineMeta
+    {
+        float vx, vy, norm, midx, midy;
+        float minx, maxx, miny, maxy;
+    };
+    std::vector<LineMeta> meta(size);
+    float gminx = std::numeric_limits<float>::max();
+    float gminy = std::numeric_limits<float>::max();
+    float gmaxx = -std::numeric_limits<float>::max();
+    float gmaxy = -std::numeric_limits<float>::max();
+    for (int i = 0; i < size; ++i)
+    {
+        const int ptr = i * 7;
+        const float x1 = lines[ptr], y1 = lines[ptr + 1], x2 = lines[ptr + 2], y2 = lines[ptr + 3];
+        LineMeta &m = meta[i];
+        m.vx = x1 - x2;
+        m.vy = y1 - y2;
+        m.norm = normM(m.vx, m.vy);
+        m.midx = (x1 + x2) * 0.5f;
+        m.midy = (y1 + y2) * 0.5f;
+        m.minx = std::min(x1, x2) - pad;
+        m.maxx = std::max(x1, x2) + pad;
+        m.miny = std::min(y1, y2) - pad;
+        m.maxy = std::max(y1, y2) + pad;
+        gminx = std::min(gminx, m.minx);
+        gminy = std::min(gminy, m.miny);
+        gmaxx = std::max(gmaxx, m.maxx);
+        gmaxy = std::max(gmaxy, m.maxy);
+    }
 
+    const float spanX = std::max(1.0f, gmaxx - gminx);
+    const float spanY = std::max(1.0f, gmaxy - gminy);
+    const float cellSize = std::max({pad * 2.0f, 32.0f, spanX / 256.0f, spanY / 256.0f});
+    const int gridW = std::max(1, static_cast<int>(std::ceil(spanX / cellSize)) + 1);
+    const int gridH = std::max(1, static_cast<int>(std::ceil(spanY / cellSize)) + 1);
+    const float invCell = 1.0f / cellSize;
+
+    std::vector<std::vector<int>> grid(static_cast<std::size_t>(gridW) * static_cast<std::size_t>(gridH));
+    for (int j = 0; j < size; ++j)
+    {
+        const LineMeta &m = meta[j];
+        const int gx0 = std::clamp(static_cast<int>((m.minx - gminx) * invCell), 0, gridW - 1);
+        const int gx1 = std::clamp(static_cast<int>((m.maxx - gminx) * invCell), 0, gridW - 1);
+        const int gy0 = std::clamp(static_cast<int>((m.miny - gminy) * invCell), 0, gridH - 1);
+        const int gy1 = std::clamp(static_cast<int>((m.maxy - gminy) * invCell), 0, gridH - 1);
+        for (int gy = gy0; gy <= gy1; ++gy)
+        {
+            const int rowOff = gy * gridW;
+            for (int gx = gx0; gx <= gx1; ++gx)
+                grid[rowOff + gx].push_back(j);
+        }
+    }
+
+    std::vector<cv::Vec<float, 6>> outRows;
     for (int i = 0; i < size; i++)
     {
         int ptri = i * 7;
+        const LineMeta &mi = meta[i];
 
-        veca[0] = lines[ptri] - lines[ptri + 2];
-        veca[1] = lines[ptri + 1] - lines[ptri + 3];
-
-        mid[0] = (lines[ptri] + lines[ptri + 2]) / 2;
-        mid[1] = (lines[ptri + 1] + lines[ptri + 3]) / 2;
-
-        norma = normM(veca[0], veca[1]);
+        veca[0] = mi.vx;
+        veca[1] = mi.vy;
+        mid[0] = mi.midx;
+        mid[1] = mi.midy;
 
         cross_v2(lines + ptri, linef);
 
-        for (int j = i + 1; j < size; j++)
-        {
-            int ptrj = j * 7;
-            vecb[0] = lines[ptrj] - lines[ptrj + 2];
-            vecb[1] = lines[ptrj + 1] - lines[ptrj + 3];
+        const int gx = std::clamp(static_cast<int>((mid[0] - gminx) * invCell), 0, gridW - 1);
+        const int gy = std::clamp(static_cast<int>((mid[1] - gminy) * invCell), 0, gridH - 1);
+        const auto &bucket = grid[gy * gridW + gx];
 
-            normb = normM(vecb[0], vecb[1]);
-            float cost = dot(veca[0], veca[1], vecb[0], vecb[1]) / (norma * normb);
+        for (int j : bucket)
+        {
+            if (j <= i)
+                continue;
+            const LineMeta &mj = meta[j];
+            if (mid[0] < mj.minx || mid[0] > mj.maxx || mid[1] < mj.miny || mid[1] > mj.maxy)
+                continue;
+
+            int ptrj = j * 7;
+            float cost = dot(mi.vx, mi.vy, mj.vx, mj.vy) / (mi.norm * mj.norm);
 
             if (abs(cost) <= costhre)
                 continue;
@@ -356,38 +493,38 @@ void parallel_2lines(float *lines, int size, float costhre, float distmin, float
             if (intervec[0] * intervec_mid[0] + intervec[1] * intervec_mid[1] < 0)
                 continue;
 
-            if (dot_v2(veca[0], veca[1], vecb[0], vecb[1]) < 0)
+            cv::Vec<float, 6> row;
+            if (dot_v2(veca[0], veca[1], mj.vx, mj.vy) < 0)
             {
-                ppl_cell.at<float>(0, 0) = i;
-                ppl_cell.at<float>(0, 1) = j;
+                row[0] = static_cast<float>(i);
+                row[1] = static_cast<float>(j);
             }
             else
             {
-                ppl_cell.at<float>(0, 0) = j;
-                ppl_cell.at<float>(0, 1) = i;
+                row[0] = static_cast<float>(j);
+                row[1] = static_cast<float>(i);
             }
 
-            closestPointAlongLine(lines + ptri, veca, lines + ptrj, nearestPt);
-            ppl_cell.at<float>(0, 2) = (lines[ptrj] + nearestPt[0]) / 2;
-            ppl_cell.at<float>(0, 3) = (lines[ptrj + 1] + nearestPt[1]) / 2;
+            float unitVecA[2] = {veca[0], veca[1]};
+            closestPointAlongLine(lines + ptri, unitVecA, lines + ptrj, nearestPt);
+            row[2] = (lines[ptrj] + nearestPt[0]) / 2;
+            row[3] = (lines[ptrj + 1] + nearestPt[1]) / 2;
 
-            closestPointAlongLine(lines + ptri, veca, lines + ptrj + 2, nearestPt);
-            ppl_cell.at<float>(0, 4) = (lines[ptrj + 2] + nearestPt[0]) / 2;
-            ppl_cell.at<float>(0, 5) = (lines[ptrj + 3] + nearestPt[1]) / 2;
+            unitVecA[0] = veca[0];
+            unitVecA[1] = veca[1];
+            closestPointAlongLine(lines + ptri, unitVecA, lines + ptrj + 2, nearestPt);
+            row[4] = (lines[ptrj + 2] + nearestPt[0]) / 2;
+            row[5] = (lines[ptrj + 3] + nearestPt[1]) / 2;
 
-            ppl.push_back(ppl_cell.clone());
-            /*
-            printf
-            ("%f %f %f %f %f %f %f %f %f %f %f %f\n",
-                lines[ptri], lines[ptri + 1], lines[ptri + 2], lines[ptri + 3],
-                lines[ptrj], lines[ptrj + 1], lines[ptrj + 2], lines[ptrj + 3],
-                ppl_cell.at<float>(0, 2),
-                ppl_cell.at<float>(0, 3),
-                ppl_cell.at<float>(0, 4),
-                ppl_cell.at<float>(0, 5)
-            );
-            */
+            outRows.push_back(row);
         }
     }
-    ppl.copyTo(ppl_);
+    if (outRows.empty())
+    {
+        ppl_.release();
+    }
+    else
+    {
+        ppl_ = cv::Mat(static_cast<int>(outRows.size()), 6, CV_32FC1, outRows.data()).clone();
+    }
 }

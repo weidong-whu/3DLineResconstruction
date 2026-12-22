@@ -1,19 +1,25 @@
-# 设置 vcpkg toolchain
-if (NOT DEFINED CMAKE_TOOLCHAIN_FILE)
-    set(CMAKE_TOOLCHAIN_FILE "C:/Users/weixi/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE STRING "vcpkg toolchain file")
-endif()
 cmake_minimum_required(VERSION 3.15)
-project(MySolution)
+project(3DLineReconstruction LANGUAGES CXX)
 
-# Use static runtime library (MT for Release, MTd for Debug)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
 
-# 设置 C++17
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(BUILD_LEGACY_TARGETS "Build visualSFM (VSFM) and pixel4D (pixel4d) targets" ON)
+option(BUILD_TOOLS "Build cross-block line fusion tool (fuse_blocks)" ON)
+option(BUILD_TESTING "Build C++ unit check executables" ON)
 
-# 子目录（静态库 + 主程序）
 add_subdirectory(ELSRPP)
-add_subdirectory(visualSFM)
-add_subdirectory(pixel4D)
+add_subdirectory(photoscan)
+
+if(BUILD_TOOLS)
+    add_subdirectory(tools/fuse_blocks)
+endif()
+
+if(BUILD_LEGACY_TARGETS)
+    add_subdirectory(visualSFM)
+    add_subdirectory(pixel4D)
+endif()

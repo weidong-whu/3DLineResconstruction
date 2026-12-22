@@ -108,44 +108,6 @@ void BaseLine::updateLinePrams(int x1,int y1)
 	// cout<<sqrt( ui*ui+uj*uj)-sqrt2( ui*ui+uj*uj)<<endl;
 }
 
-void BaseLine::getLine(Point3i*reg)
-{
-	
-
-    l_min = l_max  = 0.0;
-    for (int i = 0; i < counter; i++)
-    {
-        l =  ( (double) reg[i].x - mx) * dx + ( (double) reg[i].y - my) * dy;
-    
-        if ( l > l_max ) l_max = l;
-        if ( l < l_min ) l_min = l;
-       
-    }
-
-	  /* store values */
-    x1 = mx + l_min * dx;
-    y1 = my + l_min * dy;
-    x2 = mx + l_max * dx;
-    y2 = my + l_max * dy;
-	length=sqrt2((x1-x2)*(x1-x2)+(y1-y2)*(y1-y2));
-
-}
-float BaseLine::pt_line_dis(float xx,float yy)
-	{
-		pt.at<float>(0,0)=xx;
-		pt.at<float>(1,0)=yy;
-
-		v1.at<float>(0,0)=mx;
-		v1.at<float>(1,0)=my;
-
-	    v2.at<float>(0,0)=sx;
-		v2.at<float>(1,0)=sy;
-		/* a = v1 - v2;
-		   b = pt - v2;
-           d = norm(cross(a,b)) / norm(a);
-	    */
-		return cv::norm((v1-v2).cross(pt-v2))/cv::norm(v1-v2);
-	}
 void BaseLine::getlength()
 {
 	length=sqrt2((x1-x2)*(x1-x2)+(y1-y2)*(y1-y2));
@@ -199,7 +161,6 @@ void BaseLine::region2line( Point3i *reg, int ed1,int ed2,int ed3,int ed4,
 {
 	double x, y, dx, dy, l, w, theta, weight, sum, l_min, l_max, w_min, w_max;
 	int i,reg_size;
-
 
 	/* center of the region:
 
@@ -263,7 +224,6 @@ void BaseLine::region2line( Point3i *reg, int ed1,int ed2,int ed3,int ed4,
 		if ( w < w_min ) w_min = w;
 	}
 
-
 	for (i = ed3; i <ed4; i++)
 	{
 		x_x=reg[i].x - x;
@@ -287,7 +247,6 @@ void BaseLine::region2line( Point3i *reg, int ed1,int ed2,int ed3,int ed4,
 	dy = dy;
 	mx=x;
 	my=y;
-
 
 	ui = y1 * 1 - my * 1;
     uj = mx * 1 - x1 * 1;
@@ -319,14 +278,6 @@ void BaseLine::newValidationPixel(int i)
 	}
 }
 
-void BaseLine::newValidationPixel2(int i)
-{
-	xxs[0]=round_my((int)sx+(float)i*dx);
-	yys[0]=round_my((int)sy+(float)i*dy);
-	getPixels4Dir(theta,xxs,yys);
-	
-}
-
 bool BaseLine::lengthSatisfy()
 {
 		return length>minlength;
@@ -342,29 +293,9 @@ float BaseLine::withinLength(float x, float y)
 	return std::abs(ui*x+uj*y+uk)/sqrtab;
 }
 
-float BaseLine::distance_global(float x, float y)
-{
-	return std::abs(ui * x + uj * y + uk) / sqrtab;
-}
-
 void  BaseLine::reverseDir(int cx,int cy)
 {
 	dx=-dx;dy=-dy;
 	sx=cx,sy=cy;
 }
 
-float BaseLine::xy_error(float s_x2, float s_y2, float s_xy, float s_x, float s_y)
-{
-	float a_2_b_2;
-	a_2_b_2 = ui * ui + uj * uj;
-
-	float err =
-		(ui * ui / a_2_b_2) * s_x2 +
-		((2 * ui * uj) / a_2_b_2) * s_xy +
-		((2 * ui * uk) / a_2_b_2) * s_x +
-		(uj * uj / a_2_b_2) * s_y2 +
-		((2 * uj * uk) / a_2_b_2) * s_y +
-		(uk * uk / a_2_b_2) * counter;
-
-	return sqrt(err/ counter);
-}

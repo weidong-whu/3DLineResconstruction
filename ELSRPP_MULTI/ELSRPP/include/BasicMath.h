@@ -30,8 +30,6 @@ float point_2_line_dis(float* pt, float* linef);
 
 bool twoLines_intersec(float* pt1, float* pt2, float* tl1, float* tl2, float intersecratio);
 
-void mult_3_3_1(float* o, float* e, float* res_3_1);
-
 void mult_3_4_4(float* CM, float* x, float* res_3_1);
 
 float norm_v2(float* v2);
@@ -42,11 +40,7 @@ void cross_v2(float* line, float* linef);
 
 void mult_3_3_3(float* o, float* e, float* res_3_1);
 
-void M_divide_b(float* M, float* b, float* v);
-
 void norm_by_v3(float* v);
-
-void norm_by_v4(float* v4);
 
 void Bresenham(int x1,
 	int y1,
@@ -64,11 +58,7 @@ float max_2(float a, float b);
 
 float min_2(float a, float b);
 
-float max_4(float a, float b, float c, float d);
-
 bool ID_in_array(int* ids, int t_size, int num, int allocate_num);
-
-
 
 bool tringulate3Dline(
 	float* cam2, float* line2,
@@ -83,8 +73,6 @@ void equation_plane(float x1, float y1,
 	float y2, float z2,
 	float x3, float y3, float z3, float* vv);
 
-float epipolarAngleCos(float* line1, float* line2, float* cam1, float* cam2);
-
 bool BresenhamItera(int& x1,
 	int& y1,
 	int const x2,
@@ -95,16 +83,9 @@ bool BresenhamItera(int& x1,
 	int& delta_y,
 	int& error);
 
-float linePlaneSin(float* pt1, float* pt2, float* plane);
-
-
-float projectPt2Plane_dis(float* pt, float* plane);
-float pt3dLength(float* pt1, float* pt2);
 float point_plane_dis3d(float* pt, float* plane);
 
 float closestPointAlongLine(float* lineFrom, float* line_vec, float* point, float* nearestPoint);
-
-float projectPt2Plane(float* pt, float* plane);
 
 void line2_spaceplane(float* l, float* cam, float* plane);
 

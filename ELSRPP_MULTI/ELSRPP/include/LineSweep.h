@@ -1,9 +1,7 @@
-﻿#pragma once
 #pragma once
 
 #include"SfMManager.h"
 #include"MatchManager.h"
-#include<queue>
 
 struct SFM_INFO {
     std::vector<cv::Mat> camID;
@@ -52,8 +50,6 @@ struct PARAMS {
 
 };
 
-
-
 class MergeProcess
 {
   
@@ -63,38 +59,18 @@ class MergeProcess
     MatchManager* matchM;
 
     cv::Mat createLineMap(int imageid);
-   
-    void write2obj(std::string input_folder,
-        std::string outname,
-        float* l3ds, int rows);
- 
-    void lineSweepData(int ind, ushort** counter, ushort** camsID, ushort** lineID, float** error);
 
-    
-    std::vector<std::vector<std::vector<ushort>>> getCamID();
-    std::vector<std::vector<std::vector<ushort>>> getLineID();
-    
-    ~MergeProcess()
-    {
-       
-   
-    }
-
-  
-
-    void sweepCheckLine(const ushort* limap,int imageid, int curmatch, float max_error, float mean, float std);
+void sweepCheckLine(const int* limap,int imageid, int curmatch);
     
     public:
-        std::vector<std::vector<std::vector<ushort>>>camsID;
-        std::vector<std::vector<std::vector<ushort>>>lineID;
-        std::vector<std::vector<std::vector<float>>>errors;
+        ~MergeProcess() = default;
+        std::vector<std::vector<std::vector<int>>>camsID;
+        std::vector<std::vector<std::vector<int>>>lineID;
 
         MergeProcess(SfMManager* sfmM, MatchManager* matchM);
         void sweep4Image(int imageID, std::vector<int> matchids);
        
         void beginSweep();
 
-
-        
 };
 

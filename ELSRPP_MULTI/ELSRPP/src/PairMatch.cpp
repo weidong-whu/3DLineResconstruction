@@ -1,7 +1,14 @@
 #include "PairMatch.h"
 #include "BasicMath.h"
+#ifdef _WIN32
 #include "IO.h"
+#endif
 #include "Parameters.h"
+#include "BoundedRaster.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <vector>
 
 void skwe_mat3(cv::Mat M1f, cv::Mat &skew_Mf)
 {
@@ -62,125 +69,63 @@ void computeFAE(cv::Mat P1, cv::Mat P2, cv::Mat &F_Mf, cv::Mat &AE_Mf)
     AE.copyTo(AE_Mf);
 }
 
-void get3DLine(cv::Mat CM, cv::Mat CN, cv::Mat F, float *l1, float *l2, float *p_3d_1, float *p_3d_2)
+namespace {
+struct LineVote
 {
-    cv::Mat pt1 = cv::Mat(3, 1, CV_32FC1);
-    cv::Mat pt2 = cv::Mat(3, 1, CV_32FC1);
-    cv::Mat pt3 = cv::Mat(3, 1, CV_32FC1);
-    cv::Mat pt4 = cv::Mat(3, 1, CV_32FC1);
-
-    pt1.at<float>(0, 0) = l1[0];
-    pt1.at<float>(1, 0) = l1[1];
-    pt1.at<float>(2, 0) = 1;
-
-    cv::Mat ep1 = F * pt1;
-
-    pt2.at<float>(0, 0) = l1[2];
-    pt2.at<float>(1, 0) = l1[3];
-    pt2.at<float>(2, 0) = 1;
-
-    cv::Mat ep2 = F * pt2;
-
-    pt3.at<float>(0, 0) = l2[0];
-    pt3.at<float>(1, 0) = l2[1];
-    pt3.at<float>(2, 0) = 1;
-
-    pt4.at<float>(0, 0) = l2[2];
-    pt4.at<float>(1, 0) = l2[3];
-    pt4.at<float>(2, 0) = 1;
-
-    cv::Mat l2f = pt3.cross(pt4);
-
-    cv::Mat pt5 = l2f.cross(ep1);
-    cv::Mat pt6 = l2f.cross(ep2);
-
-    pt5 = pt5 / pt5.at<float>(2, 0);
-    pt6 = pt6 / pt6.at<float>(2, 0);
-
-    std::vector<cv::Point2f> pt1Vec;
-    std::vector<cv::Point2f> pt2Vec;
-
-    pt1Vec.push_back(cv::Point2f(pt1.at<float>(0, 0), pt1.at<float>(1, 0)));
-    pt1Vec.push_back(cv::Point2f(pt2.at<float>(0, 0), pt2.at<float>(1, 0)));
-
-    pt2Vec.push_back(cv::Point2f(pt5.at<float>(0, 0), pt5.at<float>(1, 0)));
-    pt2Vec.push_back(cv::Point2f(pt6.at<float>(0, 0), pt6.at<float>(1, 0)));
-
-    cv::Mat pnt3D;
-
-    cv::triangulatePoints(CM, CN, pt1Vec, pt2Vec, pnt3D);
-
-    p_3d_1[0] = pnt3D.at<float>(0, 0);
-    p_3d_1[1] = pnt3D.at<float>(1, 0);
-    p_3d_1[2] = pnt3D.at<float>(2, 0);
-    p_3d_1[3] = pnt3D.at<float>(3, 0);
-
-    p_3d_2[0] = pnt3D.at<float>(0, 1);
-    p_3d_2[1] = pnt3D.at<float>(1, 1);
-    p_3d_2[2] = pnt3D.at<float>(2, 1);
-    p_3d_2[3] = pnt3D.at<float>(3, 1);
-}
-
-// revise0324 the line shold not be induced by its self junction
-// record the plane and eliminate those line that induced by weak plane
+    int target;
+    float score;
+    int homography;
+    float bestVoteScore;
+};
+} // namespace
 void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float *lines1, float *lines_range,
                     int *lines1_knn, float *lines2, cv::Mat line2_map, int lsize1, int lsize2, float *homos,
-                    float *planes, ushort *planes_line_id, int hom_size, cv::Mat CM, cv::Mat CN, cv::Mat F, float *M1,
-                    float *C1, float *M2, float *C2, int knn_num, float dist, int imr, int imc)
+                    float *planes, int *planes_line_id, int hom_size, cv::Mat CM, cv::Mat CN, cv::Mat F, float *M1,
+                    float *C1, float *M2, float *C2, int knn_num, float dist, int imr, int imc, int topK,
+                    const float *lines_range2)
 {
+    if (topK <= 0) throw std::invalid_argument("top-k must be a positive integer");
+    if (lsize1 <= 0 || lsize2 <= 0 || knn_num <= 0) return;
 
-    float *l1, *l2, *H, *P, *F_ptr, *CM_ptr, *CN_ptr;
+    const bool singleMatch = topK == 1;
+    const std::size_t limit = std::min(topK, lsize2);
+    float *l1, *l2, *H, *F_ptr, *CM_ptr, *CN_ptr;
     float p1[3], p2[3], p1_[3], p2_[3], vec1[2], vec2[2], p3[3], p4[3];
     float epl1[3], epl2[3], l_f1[3], l_f2[3];
     float epp1[3], epp2[3];
     int addvec[2];
     float p_3d_1[4], p_3d_2[4];
-    float pt3d1[3], pt3d2[3];
 
-    cv::Mat match_cell(1, 4, CV_16UC1);
-    cv::Mat pt3Ds = cv::Mat::zeros(1, 6, CV_32FC1);
-    cv::Mat pt3Ds_tempall;
-    cv::Mat matchs_tempall;
+    cv::Vec4i match_cell;
+    cv::Vec6f pt3Ds;
+    std::vector<cv::Vec6f> pt3Ds_tempall;
+    std::vector<cv::Vec4i> matchs_tempall;
     std::vector<int> xx, yy;
 
     F_ptr = (float *)F.data;
     CM_ptr = (float *)CM.data;
     CN_ptr = (float *)CN.data;
 
-    int *id_candidate = new int[knn_num];
-    float *score_candidate = new float[knn_num];
+    std::vector<LineVote> homographyVotes;
+    homographyVotes.reserve(limit);
+    std::vector<LineVote> sourceVotes;
+    std::vector<int> targetSlots(lsize2, -1);
+    std::vector<std::size_t> seenInSearch(lsize2);
+    std::size_t searchId = 0;
 
-    float *score_plane = new float[hom_size];
-    for (int i = 0; i < hom_size; i++)
-        score_plane[i] = 0;
-
-    float *id_plane = new float[knn_num];
+    std::vector<int> score_plane(hom_size);
+    std::vector<int> lastPlaneVoter(hom_size, -1);
     std::vector<int> match_plane_id;
-
     std::vector<float> score_match;
 
-    int allocate_num = 500;
-    int *searched_ID = new int[allocate_num];
-    int searched_size;
-    bool buffer_control = 0;
-
-    int sx, sy, lid, buffer, l1_id, homos_id, lastID, bestID, candidate_size = 0;
-    float bestDis, maxdis, dis1, dis2, max_depth1, min_depth1, max_depth2, min_depth2, pjl_length, vec_cos;
-
-    buffer = round(dist + 0.5);
+    bool buffer_control = false;
+    const int buffer = round(dist + 0.5);
+    float dis1, dis2, max_depth1, min_depth1, max_depth2, min_depth2, pjl_length;
 
     for (int i = 0; i < lsize1; i++)
     {
-        l1_id = i;
-        l1 = lines1 + l1_id * 7;
-
-        for (int mm = 0; mm < knn_num; mm++)
-        {
-            id_candidate[mm] = 0;
-            score_candidate[mm] = 0;
-        }
-
-        candidate_size = 0;
+        l1 = lines1 + i * 7;
+        sourceVotes.clear();
 
         min_depth1 = lines_range[i * 4];
         max_depth1 = lines_range[i * 4 + 1];
@@ -188,23 +133,23 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
         min_depth2 = lines_range[i * 4 + 2];
         max_depth2 = lines_range[i * 4 + 3];
 
+        p1[0] = l1[0];
+        p1[1] = l1[1];
+        p1[2] = 1;
+
+        p2[0] = l1[2];
+        p2[1] = l1[3];
+        p2[2] = 1;
+
+        mult_3_3_3(F_ptr, p1, epl1);
+        mult_3_3_3(F_ptr, p2, epl2);
+
         for (int j = 0; j < knn_num; j++)
         {
-            lastID = 0;
-            bestID = 0;
-            bestDis = 0;
-
-            homos_id = lines1_knn[i * knn_num + j];
+            homographyVotes.clear();
+            int lastID = singleMatch ? 0 : -1;
+            const int homos_id = lines1_knn[i * knn_num + j];
             H = homos + homos_id * 11 + 2;
-            P = planes + homos_id * 4;
-
-            p1[0] = l1[0];
-            p1[1] = l1[1];
-            p1[2] = 1;
-
-            p2[0] = l1[2];
-            p2[1] = l1[3];
-            p2[2] = 1;
 
             // mapping with homography
             mult_3_3_3(H, p1, p1_);
@@ -213,15 +158,20 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
             norm_by_v3(p2_);
 
             cross_v3(p1_, p2_, l_f1);
+            const float lf1_norm = std::sqrt(l_f1[0] * l_f1[0] + l_f1[1] * l_f1[1]);
+            if (!(lf1_norm > 0.0f) || !std::isfinite(lf1_norm))
+                continue;
+            const float inv_lf1_norm = 1.0f / lf1_norm;
+
             //
             vec1[0] = p2_[0] - p1_[0];
             vec1[1] = p2_[1] - p1_[1];
             pjl_length = norm_v2(vec1);
 
-            if (pjl_length > 3 * l1[6] || pjl_length < l1[6] / 3)
+            if (!std::isfinite(pjl_length) || pjl_length > 3 * l1[6] || pjl_length < l1[6] / 3)
                 continue;
 
-            if (vec1[0] > vec1[1])
+            if (std::abs(vec1[0]) > std::abs(vec1[1]))
             {
                 addvec[0] = 0;
                 addvec[1] = 1;
@@ -232,9 +182,9 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
                 addvec[1] = 0;
             }
 
-            Bresenham(round(p1_[0]), round(p1_[1]), round(p2_[0]), round(p2_[1]), xx, yy);
+            boundedSearchPixels(p1_[0], p1_[1], p2_[0], p2_[1], imc, imr, buffer + 1, xx, yy);
 
-            searched_size = 0;
+            ++searchId;
             for (int mm = 0; mm < xx.size(); mm += 6)
                 for (int k = -buffer; k <= buffer; k++)
                 {
@@ -242,25 +192,20 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
                     if (buffer_control)
                         continue;
 
-                    sx = xx[mm] + k * addvec[0];
-                    sy = yy[mm] + k * addvec[1];
+                    const int sx = xx[mm] + k * addvec[0];
+                    const int sy = yy[mm] + k * addvec[1];
 
                     if (sx <= 0 || sx >= imc || sy <= 0 || sy >= imr)
                         continue;
 
-                    lid = line2_map.at<int>(sy, sx) - 1;
-                    if (lid < 0 || lid >= lsize2 || lastID == lid || lid == bestID)
+                    const int lid = line2_map.at<int>(sy, sx) - 1;
+                    const int previousBest = homographyVotes.empty() ? 0 : homographyVotes.front().target;
+                    if (lid < 0 || lid >= lsize2 || lid == lastID || (singleMatch && lid == previousBest))
                         continue;
                     lastID = lid;
-
-                    if (ID_in_array(searched_ID, searched_size, lid, allocate_num))
+                    if (seenInSearch[lid] == searchId)
                         continue;
-
-                    if (searched_size < allocate_num - 1)
-                    {
-                        searched_ID[searched_size] = lid;
-                        searched_size++;
-                    }
+                    seenInSearch[lid] = searchId;
 
                     l2 = lines2 + lid * 7;
 
@@ -282,9 +227,6 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
                         continue;
 
                     // check epipolar line
-                    mult_3_3_3(F_ptr, p1, epl1);
-                    mult_3_3_3(F_ptr, p2, epl2);
-
                     cross_v3(l_f2, epl1, epp1);
                     cross_v3(l_f2, epl2, epp2);
                     norm_by_v3(epp1);
@@ -295,11 +237,11 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
                         continue;
 
                     // distance check
-                    dis1 = point_2_line_dis(p3, l_f1);
+                    dis1 = std::abs(p3[0] * l_f1[0] + p3[1] * l_f1[1] + l_f1[2]) * inv_lf1_norm;
                     if (dis1 > dist)
                         continue;
 
-                    dis2 = point_2_line_dis(p4, l_f1);
+                    dis2 = std::abs(p4[0] * l_f1[0] + p4[1] * l_f1[1] + l_f1[2]) * inv_lf1_norm;
                     if (dis2 > dist)
                         continue;
 
@@ -307,125 +249,104 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
                     if (!twoLines_intersec(p3, p4, p1_, p2_, LINE_OVERLAP))
                         continue;
 
-                    // get the 3D line and depth check
-                    /*
-                    if (!tringulate3Dline(
-                        CN_ptr, l2,
-                        M1, C1, l1,
-                        p_3d_1, p_3d_2))
-                        continue;
-                    */
                     if (!tringulate3Dline(CN_ptr, l2, M1, C1, l1, p_3d_1, p_3d_2))
                         continue;
-                    ;
 
-                    // line to plane distance check
+                    const float w1 = CM_ptr[11] + CM_ptr[8] * p_3d_1[0] + CM_ptr[9] * p_3d_1[1] + CM_ptr[10] * p_3d_1[2];
+                    const float w2 = CM_ptr[11] + CM_ptr[8] * p_3d_2[0] + CM_ptr[9] * p_3d_2[1] + CM_ptr[10] * p_3d_2[2];
+                    if (w1 < min_depth1 || w1 > max_depth1 || w2 < min_depth2 || w2 > max_depth2)
+                        continue;
 
-                    // if (point_plane_dis3d(p_3d_1, P) > space_threshold)
-                    // continue;
-
-                    // if (point_plane_dis3d(p_3d_2, P) > space_threshold)
-                    // continue;
-
-                    // revise0322 plane angle check
-                    // revise0425
-                    // float best_line_plane_sin = linePlaneSin(p_3d_1, p_3d_2, P);
-                    // if (best_line_plane_sin > 0.1736)//10 deg
-                    // continue;
-
-                    // revise0322 eliminate norm_by_v4(p_3d_1);
-
-                    if (1)
+                    if (lines_range2 != nullptr)
                     {
-                        float w1 = CM_ptr[11] + CM_ptr[8] * p_3d_1[0] + CM_ptr[9] * p_3d_1[1] + CM_ptr[10] * p_3d_1[2];
-
-                        if (w1 < min_depth1 || w1 > max_depth1)
+                        const float w1_c2 = CN_ptr[11] + CN_ptr[8] * p_3d_1[0] + CN_ptr[9] * p_3d_1[1] + CN_ptr[10] * p_3d_1[2];
+                        const float w2_c2 = CN_ptr[11] + CN_ptr[8] * p_3d_2[0] + CN_ptr[9] * p_3d_2[1] + CN_ptr[10] * p_3d_2[2];
+                        if (!std::isfinite(w1_c2) || !std::isfinite(w2_c2) || w1_c2 <= 1e-3f || w2_c2 <= 1e-3f)
                             continue;
-
-                        // norm_by_v4(p_3d_2);
-                        float w2 = CM_ptr[11] + CM_ptr[8] * p_3d_2[0] + CM_ptr[9] * p_3d_2[1] + CM_ptr[10] * p_3d_2[2];
-
-                        if (w2 < min_depth2 || w2 > max_depth2)
+                        const float *r2 = lines_range2 + lid * 4;
+                        const float min_d2 = std::min(r2[0], r2[2]);
+                        const float max_d2 = std::max(r2[1], r2[3]);
+                        const float w_mid_c2 = 0.5f * (w1_c2 + w2_c2);
+                        if (std::isfinite(min_d2) && std::isfinite(max_d2) && min_d2 <= max_d2 &&
+                            (w_mid_c2 < min_d2 || w_mid_c2 > max_d2))
                             continue;
                     }
 
-                    maxdis = exp(-max_2(dis2, dis1) / (2 * dist));
-
-                    if (bestDis >= maxdis)
+                    const float score = exp(-max_2(dis2, dis1) / (2 * dist));
+                    if (!(score > 0) || (homographyVotes.size() == limit && score <= homographyVotes.back().score))
                         continue;
 
-                    bestID = lid;
-                    bestDis = maxdis;
+                    // Stable ties keep the original raster search order.
+                    const auto position = std::find_if(homographyVotes.begin(), homographyVotes.end(),
+                        [score](const LineVote& vote) { return score > vote.score; });
+                    homographyVotes.insert(position, {lid, score, homos_id, score});
+                    if (homographyVotes.size() > limit)
+                        homographyVotes.pop_back();
                 }
 
-            if (bestID == 0)
+            for (const LineVote& vote : homographyVotes)
+            {
+                // K=1 retains the original matcher's zero sentinel.
+                if (singleMatch && vote.target == 0)
+                    continue;
+                int& slot = targetSlots[vote.target];
+                if (slot < 0)
+                {
+                    slot = static_cast<int>(sourceVotes.size());
+                    sourceVotes.push_back(vote);
+                }
+                else
+                {
+                    sourceVotes[slot].score += vote.score;
+                    if (vote.score > sourceVotes[slot].bestVoteScore)
+                    {
+                        sourceVotes[slot].bestVoteScore = vote.score;
+                        sourceVotes[slot].homography = vote.homography;
+                    }
+                }
+            }
+        }
+
+        for (const LineVote& vote : sourceVotes)
+            targetSlots[vote.target] = -1;
+        std::stable_sort(sourceVotes.begin(), sourceVotes.end(),
+            [](const LineVote& a, const LineVote& b) { return a.score > b.score; });
+
+        const std::size_t count = std::min(limit, sourceVotes.size());
+        for (std::size_t rank = 0; rank < count; ++rank)
+        {
+            const LineVote& vote = sourceVotes[rank];
+            l2 = lines2 + vote.target * 7;
+            if (!tringulate3Dline(CN_ptr, l2, M1, C1, l1, pt3Ds.val, pt3Ds.val + 3))
                 continue;
 
-            bool founded = 0;
-            for (int mm = 0; mm < candidate_size; mm++)
-                if (id_candidate[mm] == bestID)
-                {
-                    score_candidate[mm] += bestDis;
-                    id_plane[mm] = homos_id;
-                    founded = 1;
+            match_cell[0] = i;
+            match_cell[1] = mid1;
+            match_cell[2] = vote.target;
+            match_cell[3] = mid2;
 
-                    break;
-                }
+            matchs_tempall.push_back(match_cell);
+            match_plane_id.push_back(vote.homography);
+            pt3Ds_tempall.push_back(pt3Ds);
+            score_match.push_back(vote.score);
 
-            if (!founded)
+            // A source line can support a plane only once, even with several alternatives.
+            if (lastPlaneVoter[vote.homography] != i)
             {
-                score_candidate[candidate_size] = bestDis;
-                id_candidate[candidate_size] = bestID;
-                id_plane[candidate_size] = homos_id;
-                candidate_size++;
+                lastPlaneVoter[vote.homography] = i;
+                ++score_plane[vote.homography];
             }
         }
-
-        if (candidate_size == 0)
-            continue;
-
-        // find max score
-        maxdis = 0;
-        int min_id = -1;
-        int min_homid = -1;
-
-        for (int mm = 0; mm < candidate_size; mm++)
-        {
-            if (score_candidate[mm] > maxdis)
-            {
-                maxdis = score_candidate[mm];
-                min_id = id_candidate[mm];
-                min_homid = id_plane[mm];
-            }
-        }
-
-        l2 = lines2 + min_id * 7;
-
-        if (!tringulate3Dline(CN_ptr, l2, M1, C1, l1, (float *)pt3Ds.data, (float *)pt3Ds.data + 3))
-            continue;
-
-        match_cell.at<ushort>(0, 0) = i;
-        match_cell.at<ushort>(0, 1) = mid1;
-        match_cell.at<ushort>(0, 2) = min_id;
-        match_cell.at<ushort>(0, 3) = mid2;
-
-        matchs_tempall.push_back(match_cell);
-        match_plane_id.push_back(min_homid);
-        pt3Ds_tempall.push_back(pt3Ds);
-
-        score_match.push_back(maxdis);
-
-        score_plane[min_homid]++;
     }
 
     // eliminate contractory junc
-    ushort *planes_line_i = planes_line_id;
-    ushort *planes_line_j;
+    int *planes_line_i = planes_line_id;
+    int *planes_line_j;
     bool is_best = true;
 
     for (int i = 0; i < hom_size; i++)
     {
-        planes_line_i = planes_line_i + 4;
+        planes_line_i = planes_line_id + i * 4;
 
         if (score_plane[i] <= 0)
             continue;
@@ -459,6 +380,11 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
         }
     }
 
+    std::vector<cv::Vec6f> acceptedPt3Ds;
+    std::vector<cv::Vec4i> acceptedMatches;
+    acceptedPt3Ds.reserve(match_plane_id.size());
+    acceptedMatches.reserve(match_plane_id.size());
+
     for (int i = 0; i < match_plane_id.size(); i++)
     {
         if (score_plane[match_plane_id[i]] == 0)
@@ -467,34 +393,39 @@ void guidedMatching(MatchManager *match, int mid1, int mid2, int task_id, float 
         if (score_match[i] == 0)
             continue;
 
-        is_best = true;
-
-        for (int j = i + 1; j < match_plane_id.size(); j++)
+        // Competing top-k hypotheses reach the multi-view track allocator.
+        if (singleMatch)
         {
-            if (matchs_tempall.at<ushort>(i, 2) != matchs_tempall.at<ushort>(j, 2))
-                continue;
+            is_best = true;
 
-            if (score_match[i] >= score_match[j])
-                score_match[j] = 0;
-            else
+            for (int j = i + 1; j < match_plane_id.size(); j++)
             {
-                is_best = false;
-                break;
+                if (matchs_tempall[i][2] != matchs_tempall[j][2])
+                    continue;
+
+                if (score_match[i] >= score_match[j])
+                    score_match[j] = 0;
+                else
+                {
+                    is_best = false;
+                    break;
+                }
             }
+
+            if (is_best == false)
+                continue;
         }
 
-        if (is_best == false)
-            continue;
-
-        match->addLine3D(pt3Ds_tempall.row(i).clone(), task_id);
-        match->pushMatch(matchs_tempall.row(i).clone(), task_id);
+        acceptedPt3Ds.push_back(pt3Ds_tempall[i]);
+        acceptedMatches.push_back(matchs_tempall[i]);
     }
 
-    delete[] id_candidate;
-    delete[] score_candidate;
-    delete[] searched_ID;
-    delete[] score_plane;
-    delete[] id_plane;
+    if (!acceptedMatches.empty())
+    {
+        match->addLine3D(cv::Mat(static_cast<int>(acceptedPt3Ds.size()), 6, CV_32FC1, acceptedPt3Ds.data()).clone(), task_id);
+        match->pushMatch(cv::Mat(static_cast<int>(acceptedMatches.size()), 4, CV_32SC1, acceptedMatches.data()).clone(), task_id);
+    }
+
 }
 
 void line2KDtree(cv::Mat lines_Mf, cv::Mat homo_Mf, cv::Mat *inter_knn_Mi, int support_H_num)
@@ -507,25 +438,6 @@ void line2KDtree(cv::Mat lines_Mf, cv::Mat homo_Mf, cv::Mat *inter_knn_Mi, int s
 
     flannIndex.knnSearch(lines_Mf.colRange(4, 6).clone(), *inter_knn_Mi, inter_2_pt3index_dist, support_H_num,
                          cv::flann::SearchParams());
-}
-
-void matSkew(cv::Mat M1f, cv::Mat &skew_Mf)
-{
-    cv::Mat skew_Mf_ = cv::Mat(3, 3, CV_32FC1);
-
-    skew_Mf_.at<float>(0, 0) = 0;
-    skew_Mf_.at<float>(0, 1) = -M1f.at<float>(2, 0);
-    skew_Mf_.at<float>(0, 2) = M1f.at<float>(1, 0);
-
-    skew_Mf_.at<float>(1, 0) = M1f.at<float>(2, 0);
-    skew_Mf_.at<float>(1, 1) = 0;
-    skew_Mf_.at<float>(1, 2) = -M1f.at<float>(0, 0);
-
-    skew_Mf_.at<float>(2, 0) = -M1f.at<float>(1, 0);
-    skew_Mf_.at<float>(2, 1) = M1f.at<float>(0, 0);
-    skew_Mf_.at<float>(2, 2) = 0;
-
-    skew_Mf_.copyTo(skew_Mf);
 }
 
 void createMap(int imr, int imc, cv::Mat inter_lines_Mf, cv::Mat lines_Mf, cv::Mat &inter_map_)
@@ -576,7 +488,7 @@ void createMap(int imr, int imc, cv::Mat inter_lines_Mf, cv::Mat lines_Mf, cv::M
         inter_Mat_p[py * inter_Mat_ushort.cols + px] = -i - 1;
     }
 
-    inter_Mat_ushort.copyTo(inter_map_);
+    inter_map_ = inter_Mat_ushort;
 }
 
 void createMap(int imr, int imc, cv::Mat lines_Mf, cv::Mat &inter_map_)
@@ -611,10 +523,10 @@ void createMap(int imr, int imc, cv::Mat lines_Mf, cv::Mat &inter_map_)
         }
     }
 
-    inter_Mat_ushort.copyTo(inter_map_);
+    inter_map_ = inter_Mat_ushort;
 }
 
-void matchPair(SfMManager *sfm, MatchManager *match, int match_ind, float error_max, float ang_max)
+void matchPair(SfMManager *sfm, MatchManager *match, int match_ind, float error_max, float ang_max, int topK)
 {
 
     int mid1, mid2;
@@ -639,14 +551,17 @@ void matchPair(SfMManager *sfm, MatchManager *match, int match_ind, float error_
     // load lines and intersections
     cv::Mat lines_range1, lines_range2, l2l_range1, l2l_range2;
     cv::Mat lines1_Mf, lines2_Mf, l2l_1_Mf, l2l_2_Mf;
-    cv::Mat inter_range_i, line_range_i;
+    cv::Mat inter_range_i, line_range_i, line_range_2;
 
     lines_range1 = *(sfm->iImageLines(mid1));
     lines_range2 = *(sfm->iImageLines(mid2));
+    if (lines_range1.cols < 11 || lines_range2.cols < 11)
+        return;
 
     lines1_Mf = lines_range1.colRange(0, 7).clone();
     lines2_Mf = lines_range2.colRange(0, 7).clone();
     line_range_i = lines_range1.colRange(7, 11).clone();
+    line_range_2 = lines_range2.colRange(7, 11).clone();
 
     l2l_range1 = *(sfm->iJunctionLines(mid1));
     l2l_range2 = *(sfm->iJunctionLines(mid2));
@@ -668,7 +583,8 @@ void matchPair(SfMManager *sfm, MatchManager *match, int match_ind, float error_
     if (sfm->iJunctionLines(mid1)->rows >= 1 && sfm->iJunctionLines(mid2)->rows >= 1)
         findHomography((float *)inter_range_i.data, (float *)l2l_1_Mf.data, l2l_1_Mf.rows, (float *)l2l_2_Mf.data,
                        l2l_2_Mf.rows, (int *)l2l_Mf.data, (float *)lines1_Mf.data, (float *)lines2_Mf.data, CM, CN, Ae,
-                       F, M1, C1, rm2, cm2, homos_junc, planes_junc, planes_lineid_junc, error_max, ang_max, match_ind);
+                       F, M1, C1, rm2, cm2, homos_junc, planes_junc, planes_lineid_junc, error_max, ang_max, match_ind,
+                       (const float *)line_range_i.data, (const float *)line_range_2.data);
 
     cv::Mat parral_map;
     cv::Mat homos_parra;
@@ -683,7 +599,8 @@ void matchPair(SfMManager *sfm, MatchManager *match, int match_ind, float error_
         createMap(rm2, cm2, parra_Lines2.colRange(2, parra_Lines2.cols).clone(), parral_map);
         findPLHomography(parra_Lines1, parra_Lines2, (int *)parral_map.data, (float *)lines1_Mf.data,
                          (float *)lines2_Mf.data, line_range_i, CM, CN, Ae, F, M1, C1, rm2, cm2, homos_parra,
-                         planes_parra, planes_lineid_parra, error_max, ang_max, match_ind);
+                         planes_parra, planes_lineid_parra, error_max, ang_max, match_ind,
+                         (const float *)line_range_2.data);
     }
 
     cv::Mat homos;
@@ -716,6 +633,8 @@ void matchPair(SfMManager *sfm, MatchManager *match, int match_ind, float error_
         cv::vconcat(planes_lineid_junc, planes_lineid_parra, planes_lineid);
     }
 
+    supportnum = std::min(supportnum, homos.rows);
+
     cv::Mat line_knn_Mi;
 
     if (homos.rows <= supportnum + 10)
@@ -741,10 +660,8 @@ void matchPair(SfMManager *sfm, MatchManager *match, int match_ind, float error_
 
     guidedMatching(match, mid1, mid2, match_ind, (float *)lines1_Mf.data, (float *)line_range_i.data,
                    (int *)line_knn_Mi.data, (float *)lines2_Mf.data, l2l_Mf, lines1_Mf.rows, lines2_Mf.rows,
-                   (float *)homos.data, (float *)planes.data, (ushort *)planes_lineid.data, homos.rows, CM, CN, F, M1,
-                   C1, M2, C2, line_knn_Mi.cols, dist, rm2, cm2);
+                   (float *)homos.data, (float *)planes.data, (int *)planes_lineid.data, homos.rows, CM, CN, F, M1,
+                   C1, M2, C2, line_knn_Mi.cols, dist, rm2, cm2, topK, (const float *)line_range_2.data);
 
-    match->matched_mark(match_ind);
-
-    std::cout << "matched out " << match_ind << std::endl;
+    std::cout << "matched out " << match_ind << '\n';
 }

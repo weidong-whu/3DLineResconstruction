@@ -15,11 +15,9 @@ public:
 	RegManager(int m,int n);
 	~RegManager(void);
 	int splitTheReg();
-	bool satisfyGradAligned(int anchorsize,int idx,float dis_2);
 
 	float s_x2, s_xy, s_x, s_y2, s_y;
 	void revise_sumxy(float x, float y);
-	
-	
+
 };
 

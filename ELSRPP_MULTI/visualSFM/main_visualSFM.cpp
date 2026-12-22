@@ -1,4 +1,4 @@
-﻿#include "callELSRPP.h"
+#include "callELSRPP.h"
 #include <iostream>
 #include <string>
 #include <tclap/CmdLine.h>
@@ -32,7 +32,6 @@ int read_VisualSfM(SfMManager *sfm, MatchManager *match)
     unsigned int num_cams;
     nvm_stream >> num_cams;
 
-    std::vector<point_info> point_cluster;
 
     if (num_cams == 0)
     {
@@ -41,18 +40,10 @@ int read_VisualSfM(SfMManager *sfm, MatchManager *match)
     }
 
     // read camera data (sequentially)
-    cv::Mat imidx_Mf;
 
     cv::Mat R(3, 3, CV_32FC1);
     cv::Mat C(3, 1, CV_32FC1);
 
-    std::vector<cv::Mat> Ms;
-    std::vector<cv::Mat> Cs;
-    std::vector<cv::Mat> cams;
-
-    std::vector<cv::Mat *> errs(num_cams);
-    for (int i = 0; i < num_cams; i++)
-        errs[i] = new cv::Mat;
 
     for (unsigned int i = 0; i < num_cams; ++i)
     {
@@ -99,22 +90,7 @@ int read_VisualSfM(SfMManager *sfm, MatchManager *match)
         sfm->addCamsRT(Rt);
         sfm->addCamsCenter(C.t());
 
-        // for error construction
-        cv::Mat KK = cv::Mat::zeros(3, 3, CV_32FC1);
-        KK.at<float>(0, 0) = focal_length;
-        KK.at<float>(1, 1) = focal_length;
-        KK.at<float>(2, 2) = 1;
 
-        int aw, ah, as;
-        get_image_size_without_decode_image((inputFolder + "/" + filename).c_str(), &aw, &ah, &as);
-
-        KK.at<float>(0, 2) = aw / 2.0;
-        KK.at<float>(1, 2) = ah / 2.0;
-
-        Cs.push_back(C.t());
-        cv::Mat cam = KK * Rt;
-        Ms.push_back(cam.rowRange(0, 3).colRange(0, 3).t());
-        cams.push_back(cam);
     }
 
     std::vector<float> xsize;
@@ -138,8 +114,6 @@ int read_VisualSfM(SfMManager *sfm, MatchManager *match)
         sfm->addCameraBySize(ah, aw, i);
     }
 
-    // std::ofstream ofs;
-    // ofs.open(inputFolder + "//output//multiPoints.txt", std::ios::out);
 
     // read number of images
     std::getline(nvm_file, nvm_line); // ignore line...
@@ -153,15 +127,11 @@ int read_VisualSfM(SfMManager *sfm, MatchManager *match)
     // read features (for image similarity calculation)
     cv::Mat pos3D(1, 3, CV_32FC1);
 
-    std::vector<cv::Mat> points2D_N(num_cams);
-    cv::Mat mscores = cv::Mat::zeros(num_cams, num_cams, CV_16UC1);
+    cv::Mat mscores = cv::Mat::zeros(num_cams, num_cams, CV_32SC1);
 
     std::vector<uint> cam_IDs;
     sfm->initialImagePoints();
-    float depth;
-    cv::Mat depthes;
 
-    float pt3d[3];
 
     for (unsigned int i = 0; i < num_points; ++i)
     {
@@ -201,110 +171,22 @@ int read_VisualSfM(SfMManager *sfm, MatchManager *match)
 
             sfm->addImagePoints(camID, pos3D);
 
-            float *CM = sfm->iCameraMatPtr(camID);
 
-            sfm->allPoints3D()->at<float>();
-
-            point_cluster.push_back(point_info{posX, posY, camID});
         }
 
-        // ofs << points << std::endl;
         sfm->multiPoints.push_back(points);
 
-        pt3d[0] = px;
-        pt3d[1] = py;
-        pt3d[2] = pz;
-
-        point2lineerr(pt3d, point_cluster, Ms, Cs, errs);
-
-        point_cluster.clear();
 
         for (int ii = 0; ii < cam_IDs.size(); ii++)
             for (int jj = ii + 1; jj < cam_IDs.size(); jj++)
             {
-                mscores.at<ushort>(cam_IDs[ii], cam_IDs[jj])++;
-                mscores.at<ushort>(cam_IDs[jj], cam_IDs[ii])++;
+                mscores.at<int>(cam_IDs[ii], cam_IDs[jj])++;
+                mscores.at<int>(cam_IDs[jj], cam_IDs[ii])++;
             }
 
         cam_IDs.clear();
     }
 
-    // ofs.close();
-    int nbins = sfm->bins;
-
-    cv::Mat generalized_err;
-    cv::Mat mean_std(errs.size(), 2, CV_32FC1);
-    cv::Mat max_error(errs.size(), 1, CV_32FC1);
-    for (int mm = 0; mm < errs.size(); mm++)
-    {
-        cv::Mat err_sub = *errs[mm];
-
-        if (err_sub.rows < 5)
-            continue;
-
-        cv::Mat std_, mean_;
-        cv::meanStdDev(err_sub, mean_, std_);
-
-        float mmax_thre = mean_.at<double>(0, 0) + 3 * std_.at<double>(0, 0);
-        float mmin_thre = mean_.at<double>(0, 0) - 3 * std_.at<double>(0, 0);
-
-        cv::Mat new_sub_err;
-        float maxv = 0;
-        for (int i = 0; i < err_sub.rows; i++)
-        {
-            if (err_sub.at<float>(i, 0) > mmax_thre || err_sub.at<float>(i, 0) < mmin_thre)
-                continue;
-            new_sub_err.push_back(err_sub.at<float>(i, 0));
-
-            if (abs(err_sub.at<float>(i, 0)) > maxv)
-                maxv = abs(err_sub.at<float>(i, 0));
-        }
-
-        cv::meanStdDev(new_sub_err, mean_, std_);
-        float mean_new = mean_.at<double>(0, 0);
-        float std_new = std_.at<double>(0, 0);
-
-        mean_std.at<float>(mm, 0) = mean_new;
-        mean_std.at<float>(mm, 1) = std_new;
-
-        max_error.at<float>(mm, 0) = maxv;
-
-        new_sub_err = (new_sub_err - mean_new) / std_new;
-
-        generalized_err.push_back(new_sub_err);
-    }
-
-    std::vector<uint> counts(nbins, 0);
-    float interval = 3.0 / nbins;
-    for (int i = 0; i < generalized_err.rows; i++)
-    {
-        int ibin = std::floor(std::abs(generalized_err.at<float>(i, 0)) / interval);
-        if (ibin >= nbins)
-            ibin = nbins - 1;
-        if (ibin < 0)
-            continue;
-        counts[ibin] = counts[ibin] + 1;
-    }
-
-    cv::Mat prior = cv::Mat::zeros(nbins, nbins, CV_32FC1);
-
-    for (int i = 0; i < nbins; i++)
-    {
-        float sum = 0;
-
-        for (int j = 0; j < i; j++)
-            sum = sum + counts[j];
-
-        for (int j = 0; j < i; j++)
-            prior.at<float>(i, j) = counts[j] / sum;
-
-        float sub = nbins - i;
-        for (int j = i; j < nbins; j++)
-            prior.at<float>(i, j) = 1.0 / sub;
-    }
-
-    sfm->addTrainPrioi(prior, mean_std, max_error);
-    sfm->interval = interval;
 
     match->addConnectScore(mscores);
 
@@ -341,10 +223,13 @@ int main(int argc, char *argv[])
     TCLAP::ValueArg<int> max_LineNum("n", "max_line_num", "the maximum line number of input lines", false, 99999,
                                      "int");
     cmd.add(max_LineNum);
+    TCLAP::ValueArg<int> topKArg("", "top-k", "maximum match hypotheses per line and image pair",
+                               false, 1, "int");
+    cmd.add(topKArg);
     cmd.parse(argc, argv);
 #pragma endregion
 
-    clock_t start, end;
+    clock_t start;
     start = clock();
 
     std::string inputFolder = inputArg.getValue().c_str();
@@ -361,7 +246,7 @@ int main(int argc, char *argv[])
     read_VisualSfM(&sfm, &match);
     std::cout << "process visual sfm in " << (float)(clock() - start) / CLOCKS_PER_SEC << "s" << std::endl;
 
-    elsrpp(&sfm, &match, lineType, maxwidth, maxLineNum);
+    elsrpp(&sfm, &match, lineType, maxwidth, maxLineNum, topKArg.getValue());
 
     return 0;
 }

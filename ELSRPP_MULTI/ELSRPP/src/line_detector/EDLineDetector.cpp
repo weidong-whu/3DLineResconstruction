@@ -4,7 +4,6 @@
  If you do not agree to this license, do not download, install,
  copy or use the software.
 
-
                           License Agreement
                For Open Source Computer Vision Library
 
@@ -41,8 +40,8 @@ or tort (including negligence or otherwise) arising in any way out of
 the use of this software, even if advised of the possibility of such damage.
 */
 
-
 #include "line_detector/EDLineDetector.h"
+#include <limits>
 
 #define Horizontal  255//if |dx|<|dy|;
 #define Vertical    0//if |dy|<=|dx|;
@@ -85,12 +84,12 @@ EDLineDetector::EDLineDetector(EDLineParam param)
 void EDLineDetector::InitEDLine_()
 {
 	bValidate_           = true;
-	ATA = cv::Mat_<int>(2,2);
-	ATV = cv::Mat_<int>(1,2);
-	tempMatLineFit = cv::Mat_<int>(2,2);
-	tempVecLineFit = cv::Mat_<int>(1,2);
-	fitMatT = cv::Mat_<int>(2,minLineLen_);
-	fitVec = cv::Mat_<int>(1,minLineLen_);
+	ATA = cv::Mat_<float>(2,2);
+	ATV = cv::Mat_<float>(1,2);
+	tempMatLineFit = cv::Mat_<float>(2,2);
+	tempVecLineFit = cv::Mat_<float>(1,2);
+	fitMatT = cv::Mat_<float>(2,minLineLen_);
+	fitVec = cv::Mat_<float>(1,minLineLen_);
 	for(int i=0; i<minLineLen_; i++){
 		fitMatT[1][i] = 1;
 	}
@@ -119,19 +118,6 @@ EDLineDetector::~EDLineDetector(){
 		delete [] pFirstPartEdgeS_;
 		delete [] pSecondPartEdgeS_;
 	}
-}
-
-void writeMat(cv::Mat m, string name, int n)
-{
-    std::stringstream ss;
-    string s;
-    ss << n;
-    ss >> s;
-    string fileNameConf = name + s;
-    cv::FileStorage fsConf(fileNameConf, cv::FileStorage::WRITE);
-    fsConf << "m" << m;
-
-    fsConf.release();
 }
 
 int EDLineDetector::EdgeDrawing(cv::Mat &image, EdgeChains &edgeChains, bool smoothed )
@@ -191,7 +177,6 @@ int EDLineDetector::EdgeDrawing(cv::Mat &image, EdgeChains &edgeChains, bool smo
 	cv::Sobel( image, dxImg_, CV_16SC1, 1, 0, 3);
 	cv::Sobel( image, dyImg_, CV_16SC1, 0, 1, 3);
 
-
     #ifdef DEBUGEdgeDrawing
         cv::imshow("dxImg_", dxImg_);
         cv::imshow("dyImg_", dyImg_);
@@ -206,10 +191,9 @@ int EDLineDetector::EdgeDrawing(cv::Mat &image, EdgeChains &edgeChains, bool smo
 	cv::Mat sumDxDy;
 	cv::add(dyABS_m, dxABS_m, sumDxDy);
 
-	
 	cv::threshold(sumDxDy,gImg_, gradienThreshold_+1, 255, cv::THRESH_TOZERO);
 	gImg_ = gImg_/4;
-	gImgWO_ = sumDxDy/4;
+	sumDxDy.convertTo(gImgWO_, CV_8UC1, 0.25);
 	cv::compare(dxABS_m, dyABS_m, dirImg_, cv::CMP_LT);
 
 	t = ((double)cv::getTickCount() - t)/cv::getTickFrequency();
@@ -806,7 +790,6 @@ int EDLineDetector::EdgeDrawing(cv::Mat &image, EdgeChains &edgeChains, bool smo
 	return 1;
 }
 
-
 int EDLineDetector::EDline(cv::Mat &image, LineChains &lines, bool smoothed)
 {
 
@@ -1039,166 +1022,30 @@ int EDLineDetector::EDline(cv::Mat &image, LineChains &lines, bool smoothed)
 	return 1;
 }
 
-
-double EDLineDetector::LeastSquaresLineFit_(  unsigned int *xCors,   unsigned int *yCors,
-		unsigned int offsetS,		std::array<double, 2> &lineEquation)
-{
-	if(lineEquation.size()!=2){
-	    std::cout<<"SHOULD NOT BE != 2"<<std::endl;
-	    CV_Assert(false);
-	}
-	float * pMatT;
-	float * pATA;
-	double fitError = 0;
-	double coef;
-	unsigned char *pdirImg = dirImg_.data;
-	unsigned int offset = offsetS;
-	/*If the first pixel in this chain is horizontal,
-	 *then we try to find a horizontal line, y=ax+b;*/
-	if(pdirImg[yCors[offsetS]*imageWidth + xCors[offsetS]]==Horizontal){
-		/*Build the system,and solve it using least square regression: mat * [a,b]^T = vec
-		 * [x0,1]         [y0]
-		 * [x1,1] [a]     [y1]
-		 *    .   [b]  =   .
-		 * [xn,1]         [yn]*/
-		pMatT= fitMatT.ptr<float>();//fitMatT = [x0, x1, ... xn; 1,1,...,1];
-		for(int i=0; i<minLineLen_; i++){
-			//*(pMatT+minLineLen_) = 1; //the value are not changed;
-			*(pMatT++)           = xCors[offsetS];
-			fitVec[0][i]            = yCors[offsetS++];
-		}
-		ATA = fitMatT * fitMatT.t();
-		ATV = fitMatT * fitVec.t();
-		/* [a,b]^T = Inv(mat^T * mat) * mat^T * vec */
-		pATA = ATA.ptr<float>();
-		coef = 1.0/(double(pATA[0])*double(pATA[3]) - double(pATA[1])*double(pATA[2]));
-		//		lineEquation = svd.Invert(ATA) * matT * vec;
-		lineEquation[0] = coef *( double(pATA[3])*double(ATV[0][0])-double(pATA[1])*double(ATV[0][1]));
-		lineEquation[1] = coef *( double(pATA[0])*double(ATV[0][1])-double(pATA[2])*double(ATV[0][0]));
-		/*compute line fit error */
-		for(int i=0; i<minLineLen_; i++){
-			coef = double(yCors[offset]) - double(xCors[offset++]) * lineEquation[0] - lineEquation[1];
-			fitError += coef*coef;
-		}
-		return sqrt(fitError);
-	}
-	/*If the first pixel in this chain is vertical,
-	 *then we try to find a vertical line, x=ay+b;*/
-	if(pdirImg[yCors[offsetS]*imageWidth + xCors[offsetS]]==Vertical){
-		/*Build the system,and solve it using least square regression: mat * [a,b]^T = vec
-		 * [y0,1]         [x0]
-		 * [y1,1] [a]     [x1]
-		 *    .   [b]  =   .
-		 * [yn,1]         [xn]*/
-		pMatT = fitMatT.ptr<float>();//fitMatT = [y0, y1, ... yn; 1,1,...,1];
-		for(int i=0; i<minLineLen_; i++){
-			//*(pMatT+minLineLen_) = 1;//the value are not changed;
-			*(pMatT++)           = yCors[offsetS];
-			fitVec[0][i]          = xCors[offsetS++];
-		}
-		ATA = fitMatT*(fitMatT.t());
-		ATV = fitMatT * fitVec.t();
-		/* [a,b]^T = Inv(mat^T * mat) * mat^T * vec */
-		pATA = ATA.ptr<float>();
-		coef = 1.0/(double(pATA[0])*double(pATA[3]) - double(pATA[1])*double(pATA[2]));
-		//		lineEquation = svd.Invert(ATA) * matT * vec;
-		lineEquation[0] = coef *( double(pATA[3])*double(ATV[0][0])-double(pATA[1])*double(ATV[0][1]));
-		lineEquation[1] = coef *( double(pATA[0])*double(ATV[0][1])-double(pATA[2])*double(ATV[0][0]));
-		/*compute line fit error */
-		for(int i=0; i<minLineLen_; i++){
-			coef = double(xCors[offset]) - double(yCors[offset++]) * lineEquation[0] - lineEquation[1];
-			fitError += coef*coef;
-		}
-		return sqrt(fitError);
-	}
-	return 0;
+// Centered double-precision regression avoids cancellation in float normal equations.
+namespace {
+double fitEDPixels(const unsigned int* x,const unsigned int* y,unsigned int first,unsigned int last,
+                   bool horizontal,std::array<double,2>& equation,bool error) {
+    if(last<=first) return std::numeric_limits<double>::infinity();
+    double meanU=0,meanV=0;
+    for(unsigned int i=first;i<last;++i) {meanU+=horizontal?x[i]:y[i];meanV+=horizontal?y[i]:x[i];}
+    const double count=last-first; meanU/=count;meanV/=count;
+    double variance=0,covariance=0;
+    for(unsigned int i=first;i<last;++i) {const double u=(horizontal?x[i]:y[i])-meanU,v=(horizontal?y[i]:x[i])-meanV;variance+=u*u;covariance+=u*v;}
+    if(variance<1e-12) return std::numeric_limits<double>::infinity();
+    equation[0]=covariance/variance;equation[1]=meanV-equation[0]*meanU;
+    if(!error) return 0;
+    double squared=0;
+    for(unsigned int i=first;i<last;++i) {const double residual=(horizontal?y[i]:x[i])-equation[0]*(horizontal?x[i]:y[i])-equation[1]; squared+=residual*residual;}
+    return std::sqrt(squared/count);
 }
-double EDLineDetector::LeastSquaresLineFit_(  unsigned int *xCors,   unsigned int *yCors,
-		unsigned int offsetS, unsigned int newOffsetS,
-		unsigned int offsetE,	std::array<double, 2> &lineEquation)
-{
-	int length = offsetE - offsetS;
-	int newLength = offsetE - newOffsetS;
-	if(length<=0||newLength<=0){
-		cout<<"EDLineDetector::LeastSquaresLineFit_ Error:"
-		" the expected line index is wrong...offsetE = "
-		<<offsetE<<", offsetS="<<offsetS<<", newOffsetS="<<newOffsetS<<endl;
-		return -1;
-	}
-	if(lineEquation.size()!=2){
-	    std::cout<<"SHOULD NOT BE != 2"<<std::endl;
-	    CV_Assert(false);
-	}
-	cv::Mat_<float>  matT(2,newLength);
-	cv::Mat_<float>  vec(newLength,1);
-	float * pMatT;
-	float * pATA;
-	//	double fitError = 0;
-	double coef;
-	unsigned char *pdirImg = dirImg_.data;
-	/*If the first pixel in this chain is horizontal,
-	 *then we try to find a horizontal line, y=ax+b;*/
-	if(pdirImg[yCors[offsetS]*imageWidth + xCors[offsetS] ]==Horizontal){
-		/*Build the new system,and solve it using least square regression: mat * [a,b]^T = vec
-		 * [x0',1]         [y0']
-		 * [x1',1] [a]     [y1']
-		 *    .    [b]  =   .
-		 * [xn',1]         [yn']*/
-		pMatT = matT.ptr<float>();//matT = [x0', x1', ... xn'; 1,1,...,1]
-		for(int i=0; i<newLength; i++){
-			*(pMatT+newLength) = 1;
-			*(pMatT++)         = xCors[newOffsetS];
-			vec[0][i]          = yCors[newOffsetS++];
-		}
-		/* [a,b]^T = Inv(ATA + mat^T * mat) * (ATV + mat^T * vec) */
-		tempMatLineFit = matT* matT.t();
-		tempVecLineFit = matT * vec;
-		ATA = ATA + tempMatLineFit;
-		ATV = ATV + tempVecLineFit;
-		pATA = ATA.ptr<float>();
-		coef = 1.0/(double(pATA[0])*double(pATA[3]) - double(pATA[1])*double(pATA[2]));
-		lineEquation[0] = coef *( double(pATA[3])*double(ATV[0][0])-double(pATA[1])*double(ATV[0][1]));
-		lineEquation[1] = coef *( double(pATA[0])*double(ATV[0][1])-double(pATA[2])*double(ATV[0][0]));
-		/*compute line fit error */
-		//		for(int i=0; i<length; i++){
-		//			coef = double(yCors[offsetS]) - double(xCors[offsetS++]) * lineEquation[0] - lineEquation[1];
-		//			fitError += coef*coef;
-		//		}
-		return 0;
-	}
-	/*If the first pixel in this chain is vertical,
-	 *then we try to find a vertical line, x=ay+b;*/
-	if(pdirImg[yCors[offsetS]*imageWidth + xCors[offsetS] ]==Vertical){
-		/*Build the system,and solve it using least square regression: mat * [a,b]^T = vec
-		 * [y0',1]         [x0']
-		 * [y1',1] [a]     [x1']
-		 *    .    [b]  =   .
-		 * [yn',1]         [xn']*/
-//		pMatT = matT.GetData();//matT = [y0', y1', ... yn'; 1,1,...,1]
-		pMatT = matT.ptr<float>();//matT = [y0', y1', ... yn'; 1,1,...,1]
-		for(int i=0; i<newLength; i++){
-			*(pMatT+newLength) = 1;
-			*(pMatT++)         = yCors[newOffsetS];
-			vec[0][i]             = xCors[newOffsetS++];
-		}
-		/* [a,b]^T = Inv(ATA + mat^T * mat) * (ATV + mat^T * vec) */
-//		matT.MultiplyWithTransposeOf(matT, tempMatLineFit);
-		tempMatLineFit = matT*matT.t();
-		tempVecLineFit = matT * vec;
-		ATA = ATA + tempMatLineFit;
-		ATV = ATV + tempVecLineFit;
-//		pATA = ATA.GetData();
-		pATA = ATA.ptr<float>();
-		coef = 1.0/(double(pATA[0])*double(pATA[3]) - double(pATA[1])*double(pATA[2]));
-		lineEquation[0] = coef *( double(pATA[3])*double(ATV[0][0])-double(pATA[1])*double(ATV[0][1]));
-		lineEquation[1] = coef *( double(pATA[0])*double(ATV[0][1])-double(pATA[2])*double(ATV[0][0]));
-		/*compute line fit error */
-		//		for(int i=0; i<length; i++){
-		//			coef = double(xCors[offsetS]) - double(yCors[offsetS++]) * lineEquation[0] - lineEquation[1];
-		//			fitError += coef*coef;
-		//		}
-	}
-	return 0;
+}
+double EDLineDetector::LeastSquaresLineFit_(unsigned int* x,unsigned int* y,unsigned int first,std::array<double,2>& equation) {
+    return fitEDPixels(x,y,first,first+minLineLen_,dirImg_.at<unsigned char>(y[first],x[first])==Horizontal,equation,true);
+}
+double EDLineDetector::LeastSquaresLineFit_(unsigned int* x,unsigned int* y,unsigned int first,unsigned int newFirst,unsigned int last,std::array<double,2>& equation) {
+    if(newFirst<first || newFirst>last || last<=first) return std::numeric_limits<double>::infinity();
+    return fitEDPixels(x,y,first,last,dirImg_.at<unsigned char>(y[first],x[first])==Horizontal,equation,false);
 }
 
 bool EDLineDetector::LineValidation_(  unsigned int *xCors,   unsigned int *yCors,
@@ -1290,5 +1137,4 @@ int EDLineDetector::EDline(cv::Mat &image, bool smoothed)
 	}
 	return 1;
 }
-
 

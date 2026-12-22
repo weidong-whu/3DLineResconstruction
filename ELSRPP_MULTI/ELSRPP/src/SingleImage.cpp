@@ -1,20 +1,27 @@
+#include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <cstdint>
 #include <iostream>
+#include <memory>
+#include <set>
 #include <vector>
 
 #include <opencv2/core.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
-#include <opencv2/opencv.hpp>  /
+#include <opencv2/opencv.hpp>
 
 #include "BasicMath.h"
+#include "GeomFilter.h"
 #include "Parameters.h"
+#include "sfm_analysis.h"
 #include "SingleImage.h"
 
 #include "line_detector/ag3line/ag3line_go.h"
-#include "line_detector/lsd.hpp"
 
 #include "line_detector/EDLineDetector.h"
 
@@ -155,272 +162,163 @@ void allignLineSegments(cv::Mat *lines, cv::Mat &img_float)
 }
 
 // using namespace cv::ximgproc;
-void points2KDtree(cv::Mat inter_lines_Mf, cv::Mat *inter_knn_Mi, cv::Mat lines_Mf, cv::Mat *lines_knn_Mi_1,
-                   cv::Mat *lines_knn_Mi_2, int SUPPORT_POINT_NUM1, int SUPPORT_POINT_NUM2, SfMManager *sfm,
-                   int imageID, float imr, float imc)
+
+namespace {
+struct UniquePointKnnIndex
 {
+    cv::Mat uniquePoints;
+    std::vector<int> uniqueIds;
+    std::unique_ptr<cv::flann::Index> flannIndex;
+    bool useLinearFallback = false;
 
-    std::string pt_file_adr;
-    std::ifstream pt_file;
-    std::string pt_line;
-
-    cv::Mat pt2_Mf;
-    cv::Mat pt2_idpt3__Mf;
-
-    cv::Mat pt2 = *(sfm->iImagePointsPtr(imageID));
-
-    if (pt2.rows < SUPPORT_POINT_NUM2 || pt2.rows < SUPPORT_POINT_NUM1)
+    bool build(const cv::Mat &keyPoints, const cv::Mat &keyPoints_ind, int k)
     {
-        printf("too few points: %d\n", pt2.rows);
-        getchar();
-    }
+        if (keyPoints.empty() || keyPoints_ind.empty() || k <= 0 || keyPoints.rows < k ||
+            keyPoints.type() != CV_32FC1)
+            return false;
 
-    pt2_Mf = pt2.colRange(0, 2).clone();
-    pt2_idpt3__Mf = pt2.colRange(2, 3).clone();
-
-    // Allocate memory for computed k-NN neighbors
-    int query_nb = pt2_Mf.rows;
-    int k1 = SUPPORT_POINT_NUM1;
-
-    float imr_2 = imr / 2.0;
-    float imc_2 = imc / 2.0;
-
-    for (int i = 0; i < pt2_Mf.rows; i++)
-    {
-        pt2_Mf.at<float>(i, 0) = pt2_Mf.at<float>(i, 0) + imc_2;
-        pt2_Mf.at<float>(i, 1) = pt2_Mf.at<float>(i, 1) + imr_2;
-    }
-
-    // construct kdtree
-    cv::flann::Index flannIndex(pt2_Mf, cv::flann::KDTreeIndexParams());
-
-    // intersection KD tree
-    cv::Mat inter_2_pt3index_M;
-    cv::Mat inter_2_pt3index_dist;
-    cv::Mat inter_pts = inter_lines_Mf.colRange(2, 4).clone();
-    // printf("\n %d %d %d in.............\n", inter_pts.rows, pt2_Mf.rows, SUPPORT_POINT_NUM1);
-    flannIndex.knnSearch(inter_pts, inter_2_pt3index_M, inter_2_pt3index_dist, SUPPORT_POINT_NUM1,
-                         cv::flann::SearchParams());
-
-    // printf("\n in.............\n");
-    *inter_knn_Mi = cv::Mat(inter_pts.rows, SUPPORT_POINT_NUM1, CV_32SC1);
-
-    int *inter_knn_Mi_ptr = (int *)(*inter_knn_Mi).data;
-    int *inter_2_pt3index_M_ptr = (int *)inter_2_pt3index_M.data;
-
-    int ind_inter = 0;
-    for (int i = 0; i < inter_pts.rows; i++)
-    {
-        for (int j = 0; j < SUPPORT_POINT_NUM1; j++)
+        std::vector<cv::Vec2f> pts;
+        pts.reserve(keyPoints.rows);
+        uniqueIds.clear();
+        uniqueIds.reserve(keyPoints.rows);
+        std::set<std::pair<float, float>> seen;
+        for (int row = 0; row < keyPoints.rows; ++row)
         {
-
-            inter_knn_Mi_ptr[ind_inter] = pt2_idpt3__Mf.at<float>(inter_2_pt3index_M_ptr[ind_inter], 0) - 1;
-            //-1 is aligned to main_vsfm.m file
-            ind_inter++;
+            const float x = keyPoints.at<float>(row, 0);
+            const float y = keyPoints.at<float>(row, 1);
+            if (!std::isfinite(x) || !std::isfinite(y) || !seen.insert({x, y}).second)
+                continue;
+            pts.emplace_back(x, y);
+            uniqueIds.push_back(static_cast<int>(keyPoints_ind.at<float>(row, 0)) - 1);
         }
+        if (static_cast<int>(pts.size()) < k)
+            return false;
+
+        uniquePoints = cv::Mat(static_cast<int>(pts.size()), 2, CV_32FC1, pts.data()).clone();
+        try
+        {
+            flannIndex = std::make_unique<cv::flann::Index>(uniquePoints, cv::flann::KDTreeIndexParams());
+            useLinearFallback = false;
+        }
+        catch (const cv::Exception &)
+        {
+            flannIndex = std::make_unique<cv::flann::Index>(uniquePoints, cv::flann::LinearIndexParams());
+            useLinearFallback = true;
+        }
+        return true;
     }
 
-    // line segment KD tree
-    cv::Mat line_2_pt3index_1;
-    cv::Mat line_2_pt3index_dist1;
-    cv::Mat line_pts1 = lines_Mf.colRange(0, 2).clone();
-    flannIndex.knnSearch(line_pts1, line_2_pt3index_1, line_2_pt3index_dist1, SUPPORT_POINT_NUM2,
-                         cv::flann::SearchParams());
-
-    cv::Mat line_2_pt3index_2;
-    cv::Mat line_2_pt3index_dist2;
-    cv::Mat line_pts2 = lines_Mf.colRange(2, 4).clone();
-    flannIndex.knnSearch(line_pts2, line_2_pt3index_2, line_2_pt3index_dist2, SUPPORT_POINT_NUM2,
-                         cv::flann::SearchParams());
-
-    // store
-    *lines_knn_Mi_1 = cv::Mat(lines_Mf.rows, SUPPORT_POINT_NUM2, CV_32SC1);
-    *lines_knn_Mi_2 = cv::Mat(lines_Mf.rows, SUPPORT_POINT_NUM2, CV_32SC1);
-
-    int *lines_knn_Mi_1_ptr = (int *)lines_knn_Mi_1->data;
-    int *lines_knn_Mi_2_ptr = (int *)lines_knn_Mi_2->data;
-
-    int *line_2_pt3index_1_ptr = (int *)line_2_pt3index_1.data;
-    int *line_2_pt3index_2_ptr = (int *)line_2_pt3index_2.data;
-
-    int ind_ptr = 0;
-    for (int i = 0; i < lines_Mf.rows; i++)
-        for (int j = 0; j < SUPPORT_POINT_NUM2; j++)
+    void query(const cv::Mat &queryPoints, int k, cv::Mat *queryRes)
+    {
+        cv::Mat indices, dists;
+        if (!useLinearFallback)
         {
-
-            lines_knn_Mi_1_ptr[ind_ptr] = pt2_idpt3__Mf.at<float>(line_2_pt3index_1_ptr[ind_ptr], 0) - 1;
-
-            lines_knn_Mi_2_ptr[ind_ptr] = pt2_idpt3__Mf.at<float>(line_2_pt3index_2_ptr[ind_ptr], 0) - 1;
-            //-1 is aligned to vsfm.m file
-            ind_ptr = ind_ptr + 1;
+            try
+            {
+                flannIndex->knnSearch(queryPoints, indices, dists, k, cv::flann::SearchParams(128));
+            }
+            catch (const cv::Exception &)
+            {
+                flannIndex = std::make_unique<cv::flann::Index>(uniquePoints, cv::flann::LinearIndexParams());
+                useLinearFallback = true;
+                flannIndex->knnSearch(queryPoints, indices, dists, k, cv::flann::SearchParams());
+            }
         }
-}
+        else
+        {
+            flannIndex->knnSearch(queryPoints, indices, dists, k, cv::flann::SearchParams());
+        }
+
+        *queryRes = cv::Mat(queryPoints.rows, k, CV_32SC1);
+        int *queryRes_ptr = (int *)(*queryRes).data;
+        const int *idx_ptr = (const int *)indices.data;
+        const int total = queryPoints.rows * k;
+        for (int n = 0; n < total; ++n)
+            queryRes_ptr[n] = uniqueIds[idx_ptr[n]];
+    }
+};
+} // namespace
 
 bool points_knn(cv::Mat queryPoints, cv::Mat keyPoints, cv::Mat keyPoints_ind, int k, cv::Mat *queryRes)
 {
-    cv::Mat indices, dists;
-    // construct kdtree
-    cv::flann::Index flannIndex(keyPoints, cv::flann::KDTreeIndexParams());
-
-    flannIndex.knnSearch(queryPoints, indices, dists, k, cv::flann::SearchParams());
-
-    *queryRes = cv::Mat(queryPoints.rows, k, CV_32SC1);
-    int *queryRes_ptr = (int *)(*queryRes).data;
-
-    int ind_inter = 0;
-    int subInd = 0;
-
-    for (int i = 0; i < queryPoints.rows; i++)
-    {
-        for (int j = 0; j < k; j++)
-        {
-            subInd = indices.at<int>(i, j);
-            // printf("%d\n",subInd);
-            queryRes_ptr[ind_inter] = keyPoints_ind.at<float>(subInd, 0) - 1;
-            ind_inter++;
-        }
-    }
+    if (queryPoints.empty() || queryPoints.type() != CV_32FC1)
+        return false;
+    UniquePointKnnIndex index;
+    if (!index.build(keyPoints, keyPoints_ind, k))
+        return false;
+    index.query(queryPoints, k, queryRes);
     return true;
-}
-
-void readLsdLines(cv::Mat &lines_Mf, std::string line_file_adr, int maxLineNum)
-{
-
-    std::ifstream line_file;
-    line_file.open(line_file_adr.c_str());
-    std::string line_line;
-
-    float cx, cy, x1, y1, x2, y2, length;
-
-    cv::Mat line_Mf_;
-    cv::Mat per_row(1, 7, CV_32FC1);
-    float *per_row_p = (float *)per_row.data;
-    while (std::getline(line_file, line_line))
-    {
-        std::istringstream iss_imidx(line_line);
-
-        // std::cout << line_line << std::endl;
-        iss_imidx >> x1;
-        iss_imidx >> y1;
-        iss_imidx >> x2;
-        iss_imidx >> y2;
-
-        // printf("%f %f %f %f\n", x1, y1, x2, y2);
-        // getchar();
-
-        length = sqrt((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2));
-
-        cx = (x1 + x2) / 2;
-        cy = (y1 + y2) / 2;
-
-        per_row_p[0] = x1;
-        per_row_p[1] = y1;
-        per_row_p[2] = x2;
-        per_row_p[3] = y2;
-        per_row_p[4] = cx;
-        per_row_p[5] = cy;
-        per_row_p[6] = length;
-
-        line_Mf_.push_back(per_row);
-    }
-
-    line_file.close();
-
-    if (line_Mf_.rows < maxLineNum)
-    {
-        line_Mf_.copyTo(lines_Mf);
-        std::cout << "line size " << lines_Mf.rows << std::endl;
-        return;
-    }
-
-    cv::Mat order;
-    cv::sortIdx(line_Mf_.colRange(6, 7), order, cv::SORT_DESCENDING + cv::SORT_EVERY_COLUMN);
-
-    for (int i = 0; i < maxLineNum; i++)
-        lines_Mf.push_back(line_Mf_.row(order.at<int>(i, 0)));
-
-    std::cout << "line size " << lines_Mf.rows << std::endl;
-}
-
-void maxMinDepth(int support_num, int lp_index, float *spacepoints, int *inter_knn, float *CM, float &mindepth,
-                 float &maxdepth)
-{
-    mindepth = 99999;
-    maxdepth = 0;
-    float w;
-    int ind, indpt3;
-    ind = lp_index * support_num;
-
-    // std::cout << lp_index << " ";
-    for (int i = 0; i < support_num; i++)
-    {
-        // std::cout << inter_knn[ind + i] << " ";
-        indpt3 = inter_knn[ind + i] * 3;
-
-        w = CM[11] + CM[8] * spacepoints[indpt3] + CM[9] * spacepoints[indpt3 + 1] + CM[10] * spacepoints[indpt3 + 2];
-
-        if (maxdepth < w)
-            maxdepth = w;
-
-        if (mindepth > w)
-            mindepth = w;
-    }
 }
 
 void maxMinPt(int feature_size, int support_num, float *spacepoints, int *inter_knn, float *CM, float *out_range)
 {
-    float mindepth, maxdepth;
-    float w;
-    int ind, indpt3;
+    std::vector<float> depths;
+    depths.reserve(support_num);
     for (int i = 0; i < feature_size; i++)
     {
-        mindepth = 99999;
-        maxdepth = 0;
-
-        ind = i * support_num;
-
-        // std::cout << lp_index << " ";
+        depths.clear();
+        const int ind = i * support_num;
         for (int j = 0; j < support_num; j++)
         {
-            // std::cout << inter_knn[ind + i] << " ";
-            indpt3 = inter_knn[ind + j] * 3;
-
-            w = CM[11] + CM[8] * spacepoints[indpt3] + CM[9] * spacepoints[indpt3 + 1] +
-                CM[10] * spacepoints[indpt3 + 2];
-
-            if (maxdepth < w)
-                maxdepth = w;
-
-            if (mindepth > w)
-                mindepth = w;
+            const int indpt3 = inter_knn[ind + j] * 3;
+            const float w = CM[11] + CM[8] * spacepoints[indpt3] + CM[9] * spacepoints[indpt3 + 1] +
+                            CM[10] * spacepoints[indpt3 + 2];
+            if (std::isfinite(w) && w > 1e-4f)
+                depths.push_back(w);
         }
 
-        out_range[i * 2] = mindepth;
-        out_range[i * 2 + 1] = maxdepth;
+        if (depths.empty())
+        {
+            out_range[i * 2] = 99999.0f;
+            out_range[i * 2 + 1] = 0.0f;
+            continue;
+        }
+
+        std::sort(depths.begin(), depths.end());
+        const int n = static_cast<int>(depths.size());
+        if (n >= 8)
+        {
+            const int trim = std::min(3, n / 4);
+            const float dLo = depths[trim];
+            const float dHi = depths[n - 1 - trim];
+            out_range[i * 2] = std::max(1e-3f, 0.92f * dLo);
+            out_range[i * 2 + 1] = 1.08f * dHi;
+        }
+        else if (n >= 6)
+        {
+            const int trim = 1;
+            const float dLo = depths[trim];
+            const float dHi = depths[n - 1 - trim];
+            out_range[i * 2] = std::max(1e-3f, 0.92f * dLo);
+            out_range[i * 2 + 1] = 1.08f * dHi;
+        }
+        else
+        {
+            out_range[i * 2] = depths.front();
+            out_range[i * 2 + 1] = depths.back();
+        }
     }
 }
 
-float siftPixelAng(cv::Mat CM, float imr1, float imc1, float shift_p)
+void maxMinPtPlane(int feature_size, int support_num, const float *query_xy, int query_stride,
+                   const float *spacepoints, const int *inter_knn, const float *CM,
+                   float *out_range, float *out_surface, float max_img_dim)
 {
-    float M[] = {CM.at<float>(0, 0), CM.at<float>(0, 1), CM.at<float>(0, 2), CM.at<float>(1, 0), CM.at<float>(1, 1),
-                 CM.at<float>(1, 2), CM.at<float>(2, 0), CM.at<float>(2, 1), CM.at<float>(2, 2)};
-
-    imr1 = imr1 / 2;
-    ;
-    imc1 = imc1 / 2;
-    ;
-
-    float v1[3];
-    float v2[3];
-
-    float size_v1[] = {imc1, imr1, 1};
-    float size_v2[] = {size_v1[0] + shift_p, size_v1[1], 1};
-
-    M_divide_b(M, size_v1, v1);
-    M_divide_b(M, size_v2, v2);
-
-    float cos_v = cos_vec3(v1, v2);
-    return 1 - cos_v * cos_v;
+    for (int i = 0; i < feature_size; ++i)
+    {
+        const float qx = query_xy[i * query_stride];
+        const float qy = query_xy[i * query_stride + 1];
+        const LocalDepthPlaneResult res = computeLocalPlaneDepthRange(
+            qx, qy, support_num, spacepoints, inter_knn + i * support_num, CM, max_img_dim);
+        out_range[i * 2] = res.minDepth;
+        out_range[i * 2 + 1] = res.maxDepth;
+        if (out_surface != nullptr)
+        {
+            out_surface[i * 3 + 0] = res.predDepth;
+            out_surface[i * 3 + 1] = res.planeMad;
+            out_surface[i * 3 + 2] = res.isSmooth;
+        }
+    }
 }
 
 void dect_ag3_lines(cv::Mat img, cv::Mat &lines_Mf_, float scale)
@@ -456,44 +354,6 @@ void dect_ag3_lines(cv::Mat img, cv::Mat &lines_Mf_, float scale)
         *(++lines_Mf_ptr) = length;
     }
     lines_Mf.copyTo(lines_Mf_);
-}
-
-void dect_lsd_lines(cv::Mat img, cv::Mat *lines_Mf, float scale)
-{
-    cv::Mat img_double;
-    img.convertTo(img_double, CV_32FC1);
-
-    int line_num;
-    float *img_ptr = (float *)img_double.data;
-    float *line_lsd_ptr = lsd_scale(&line_num, img_ptr, img_double.cols, img_double.rows, 1.0) - 1;
-    // note -1 is minored for iteration
-
-    // add the lines to opencv Mat
-    *lines_Mf = cv::Mat(line_num, 7, CV_32FC1);
-    float *lines_Mf_ptr = (float *)lines_Mf->data - 1;
-    // note -1 is minored for iteration
-    float x1, y1, x2, y2, cx, cy, length;
-    for (int j = 0; j < line_num; j++)
-    {
-        x1 = *(++line_lsd_ptr) / scale;
-        y1 = *(++line_lsd_ptr) / scale;
-        x2 = *(++line_lsd_ptr) / scale;
-        y2 = *(++line_lsd_ptr) / scale;
-        cx = *(++line_lsd_ptr) / scale;
-        cy = *(++line_lsd_ptr) / scale;
-        ++line_lsd_ptr;
-
-        length = (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2);
-        length = std::sqrt(length);
-
-        *(++lines_Mf_ptr) = x1;
-        *(++lines_Mf_ptr) = y1;
-        *(++lines_Mf_ptr) = x2;
-        *(++lines_Mf_ptr) = y2;
-        *(++lines_Mf_ptr) = cx;
-        *(++lines_Mf_ptr) = cy;
-        *(++lines_Mf_ptr) = length;
-    }
 }
 
 void dect_opencv_lines(cv::Mat img, cv::Mat &lines_Mf_, float scale, int maxLineNum)
@@ -544,7 +404,7 @@ void dect_opencv_lines(cv::Mat img, cv::Mat &lines_Mf_, float scale, int maxLine
 }
 
 // EDLine
-void lineDetect_EDLine(cv::Mat in_img, cv::Mat &lines_Mf_)
+void lineDetect_EDLine(cv::Mat in_img, cv::Mat &lines_Mf_, float scale)
 {
     EDLineDetector edlined;
 
@@ -556,10 +416,10 @@ void lineDetect_EDLine(cv::Mat in_img, cv::Mat &lines_Mf_)
     float *lines_Mf_ptr = (float *)lines_Mf.data - 1;
     for (int i = 0; i < edlined.lineEndpoints_.size(); i++)
     {
-        x1 = edlined.lineEndpoints_[i][0];
-        y1 = edlined.lineEndpoints_[i][1];
-        x2 = edlined.lineEndpoints_[i][2];
-        y2 = edlined.lineEndpoints_[i][3];
+        x1 = edlined.lineEndpoints_[i][0] / scale;
+        y1 = edlined.lineEndpoints_[i][1] / scale;
+        x2 = edlined.lineEndpoints_[i][2] / scale;
+        y2 = edlined.lineEndpoints_[i][3] / scale;
 
         cx = (x1 + x2) / 2.0;
         cy = (y1 + y2) / 2.0;
@@ -577,6 +437,24 @@ void lineDetect_EDLine(cv::Mat in_img, cv::Mat &lines_Mf_)
     lines_Mf.copyTo(lines_Mf_);
 }
 
+
+namespace {
+std::uint64_t lineCacheHash(const cv::Mat& lines) {
+    std::uint64_t hash=14695981039346656037ULL;
+    for(int r=0;r<lines.rows;++r) for(std::size_t j=0;j<7*sizeof(float);++j) {
+        hash ^= lines.ptr<unsigned char>(r)[j]; hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+std::string lineCacheSignature(const std::filesystem::path& image,const std::string& detector,int maxwidth,int maxlines) {
+    std::ostringstream out;
+    out << "line_cache_v3 " << std::quoted(std::filesystem::weakly_canonical(image).string()) << ' '
+        << std::filesystem::file_size(image) << ' ' << std::filesystem::last_write_time(image).time_since_epoch().count()
+        << ' ' << detector << ' ' << maxwidth << ' ' << maxlines << ' ' << CV_VERSION;
+    return out.str();
+}
+}
+
 int processImage(SfMManager *sfm, int img_ind, float costhre, float dist, int inter_support_num, int maxwidth,
                  std::string lineType, int maxlineNum)
 {
@@ -585,16 +463,35 @@ int processImage(SfMManager *sfm, int img_ind, float costhre, float dist, int in
     std::string image_name = sfm->iImageNames(img_ind);
     std::string input_folder = sfm->inputFolder();
 
-    std::string lineFile = sfm->outFolder + "\\" + lineType + "\\" + image_name + ".bin";
+    const auto imagePath = pathUnderRoot(input_folder, image_name);
+    const auto cachePath = pathUnderRoot(sfm->outFolder, std::filesystem::path(lineType) / (image_name + ".bin"));
+    const std::string lineFile = cachePath.string();
+    std::filesystem::create_directories(cachePath.parent_path());
+    int imageWidth=0,imageHeight=0,imageChannels=0;
+    if (!get_image_size_without_decode_image(imagePath.string().c_str(), &imageWidth, &imageHeight, &imageChannels) || imageWidth<=0 || imageHeight<=0)
+        throw std::runtime_error("Cannot read image dimensions: " + imagePath.string());
+    sfm->addImSize(imageHeight,imageWidth,img_ind);
+    const std::string signature = lineCacheSignature(imagePath, lineType, maxwidth, maxlineNum);
     cv::Mat lines_Mf;
-
-    if (filesystem::exists(lineFile))
+    bool cacheValid = false;
+    try {
+        std::ifstream meta(lineFile + ".meta"); std::string stored; std::uint64_t checksum=0;
+        if (std::getline(meta, stored) && stored == signature && (meta >> checksum)) {
+            lines_Mf = loadMatBinary(lineFile);
+            if (lines_Mf.rows > maxlineNum) throw std::runtime_error("Cache exceeds requested line limit");
+            for (int row=0;row<lines_Mf.rows;++row) {
+                const float* p=lines_Mf.ptr<float>(row);
+                if(p[0]<-16 || p[2]<-16 || p[0]>imageWidth+16.0 || p[2]>imageWidth+16.0 ||
+                   p[1]<-16 || p[3]<-16 || p[1]>imageHeight+16.0 || p[3]>imageHeight+16.0)
+                    throw std::runtime_error("Cache coordinates disagree with image dimensions");
+            }
+            cacheValid = lineCacheHash(lines_Mf) == checksum;
+        }
+    } catch (const std::exception&) { cacheValid = false; }
+    if (!cacheValid)
     {
-        lines_Mf = loadMatBinary(lineFile);
-    }
-    else
-    {
-        cv::Mat img = cv::imread(input_folder + "\\" + image_name, 0);
+        cv::Mat img = cv::imread(imagePath.string(), cv::IMREAD_GRAYSCALE | cv::IMREAD_IGNORE_ORIENTATION);
+        if (img.empty()) throw std::runtime_error("Cannot decode image: " + imagePath.string());
         // check image size
         int max_dim = std::max(img.rows, img.cols);
         sfm->addImSize(img.rows, img.cols, img_ind);
@@ -627,14 +524,41 @@ int processImage(SfMManager *sfm, int img_ind, float costhre, float dist, int in
         }
         else if (lineType == "edline")
         {
-            lineDetect_EDLine(imgResized, lines_Mf);
+            lineDetect_EDLine(imgResized, lines_Mf, scale);
             printf("\n image line size: %d \n", lines_Mf.rows);
             cv::Mat img_float;
             img.convertTo(img_float, CV_32FC1);
             allignLineSegments(&lines_Mf, img_float);
         }
 
+        if (!lines_Mf.empty() && (lines_Mf.type()!=CV_32FC1 || lines_Mf.cols!=7 || !cv::checkRange(lines_Mf)))
+            throw std::runtime_error("Invalid detected lines");
+        if (lines_Mf.rows > maxlineNum) {
+            cv::Mat order, limited; cv::sortIdx(lines_Mf.col(6), order, cv::SORT_DESCENDING | cv::SORT_EVERY_COLUMN);
+            for (int i=0;i<maxlineNum;++i) limited.push_back(lines_Mf.row(order.at<int>(i)));
+            lines_Mf=limited;
+        }
         saveMatBinary(lineFile, lines_Mf);
+        // Payload checksum makes a torn sidecar update invalidate the cache.
+        std::ofstream meta(lineFile + ".meta", std::ios::trunc);
+        meta.exceptions(std::ios::badbit | std::ios::failbit);
+        meta << signature << '\n' << lineCacheHash(lines_Mf) << '\n';
+        meta.close();
+    }
+
+    if (sfm->hasCameraCalibration(img_ind) && !lines_Mf.empty())
+    {
+        cv::Mat rectLines;
+        undistortImageLines(lines_Mf, sfm->cameraCalibration(img_ind), rectLines);
+        lines_Mf = std::move(rectLines);
+        if (lines_Mf.rows > maxlineNum)
+        {
+            cv::Mat order, limited;
+            cv::sortIdx(lines_Mf.col(6), order, cv::SORT_DESCENDING | cv::SORT_EVERY_COLUMN);
+            for (int i = 0; i < maxlineNum; ++i)
+                limited.push_back(lines_Mf.row(order.at<int>(i)));
+            lines_Mf = std::move(limited);
+        }
     }
 
     if (lines_Mf.rows < 5)
@@ -679,37 +603,59 @@ int processImage(SfMManager *sfm, int img_ind, float costhre, float dist, int in
 
     cv::Mat inter_knn_Mi, line_knn_Mi_1, line_knn_Mi_2, linemid_knn;
 
-    if (!points_knn(inter_lines_Mf.colRange(2, 4).clone(), pt2_Mf, pt2_idpt3__Mf, SUPPORT_POINT_NUM, &inter_knn_Mi))
+    UniquePointKnnIndex knnIndex;
+    if (!knnIndex.build(pt2_Mf, pt2_idpt3__Mf, SUPPORT_POINT_NUM))
         return 0;
 
-    if (!points_knn(lines_Mf.colRange(0, 2).clone(), pt2_Mf, pt2_idpt3__Mf, SUPPORT_POINT_NUM, &line_knn_Mi_1))
+    if (inter_lines_Mf.empty() || lines_Mf.empty())
         return 0;
 
-    if (!points_knn(lines_Mf.colRange(2, 4).clone(), pt2_Mf, pt2_idpt3__Mf, SUPPORT_POINT_NUM, &line_knn_Mi_2))
-        return 0;
+    knnIndex.query(inter_lines_Mf.colRange(2, 4).clone(), SUPPORT_POINT_NUM, &inter_knn_Mi);
+    knnIndex.query(lines_Mf.colRange(0, 2).clone(), SUPPORT_POINT_NUM, &line_knn_Mi_1);
+    knnIndex.query(lines_Mf.colRange(2, 4).clone(), SUPPORT_POINT_NUM, &line_knn_Mi_2);
+    knnIndex.query(lines_Mf.colRange(4, 6).clone(), SUPPORT_POINT_NUM, &linemid_knn);
 
     sfm->setImageLineSize(lines_Mf.rows, img_ind);
     // 5 compute the point depth for line and inter
     // 5.1 calculate cameras
     // sfm->addCameraBySize(img.rows, img.cols, img_ind);
 
+    cv::Mat inter_xy = inter_lines_Mf.colRange(2, 4).clone();
+    cv::Mat line_ep1_xy = lines_Mf.colRange(0, 2).clone();
+    cv::Mat line_ep2_xy = lines_Mf.colRange(2, 4).clone();
+    cv::Mat line_mid_xy = lines_Mf.colRange(4, 6).clone();
+
+    int imr_sz = 0, imc_sz = 0;
+    sfm->iImSize(img_ind, imr_sz, imc_sz);
+    const float maxImgDim = static_cast<float>(std::max(imr_sz, imc_sz));
+
     cv::Mat inter_max_min = cv::Mat(inter_lines_Mf.rows, 2, CV_32FC1);
-    maxMinPt(inter_lines_Mf.rows, inter_knn_Mi.cols, sfm->points3D_ptr(), (int *)inter_knn_Mi.data,
-             sfm->iCameraMatPtr(img_ind), (float *)inter_max_min.data);
+    maxMinPtPlane(inter_lines_Mf.rows, inter_knn_Mi.cols, (const float *)inter_xy.data, 2,
+                  sfm->points3D_ptr(), (const int *)inter_knn_Mi.data,
+                  sfm->iCameraMatPtr(img_ind), (float *)inter_max_min.data, nullptr, maxImgDim);
 
     cv::Mat line_max_min_1 = cv::Mat(lines_Mf.rows, 2, CV_32FC1);
     cv::Mat line_max_min_2 = cv::Mat(lines_Mf.rows, 2, CV_32FC1);
+    cv::Mat line_mid_range = cv::Mat(lines_Mf.rows, 2, CV_32FC1);
+    cv::Mat line_mid_surface = cv::Mat(lines_Mf.rows, 3, CV_32FC1);
 
-    maxMinPt(lines_Mf.rows, line_knn_Mi_1.cols, sfm->points3D_ptr(), (int *)line_knn_Mi_1.data,
-             sfm->iCameraMatPtr(img_ind), (float *)line_max_min_1.data);
+    maxMinPtPlane(lines_Mf.rows, line_knn_Mi_1.cols, (const float *)line_ep1_xy.data, 2,
+                  sfm->points3D_ptr(), (const int *)line_knn_Mi_1.data,
+                  sfm->iCameraMatPtr(img_ind), (float *)line_max_min_1.data, nullptr, maxImgDim);
 
-    maxMinPt(lines_Mf.rows, line_knn_Mi_2.cols, sfm->points3D_ptr(), (int *)line_knn_Mi_2.data,
-             sfm->iCameraMatPtr(img_ind), (float *)line_max_min_2.data);
+    maxMinPtPlane(lines_Mf.rows, line_knn_Mi_2.cols, (const float *)line_ep2_xy.data, 2,
+                  sfm->points3D_ptr(), (const int *)line_knn_Mi_2.data,
+                  sfm->iCameraMatPtr(img_ind), (float *)line_max_min_2.data, nullptr, maxImgDim);
 
-    cv::Mat line_max_min;
-    hconcat(line_max_min_1, line_max_min_2, line_max_min);
-    cv::Mat lines_ranges;
-    hconcat(lines_Mf, line_max_min, *(sfm->iImageLines(img_ind)));
+    maxMinPtPlane(lines_Mf.rows, linemid_knn.cols, (const float *)line_mid_xy.data, 2,
+                  sfm->points3D_ptr(), (const int *)linemid_knn.data,
+                  sfm->iCameraMatPtr(img_ind), (float *)line_mid_range.data,
+                  (float *)line_mid_surface.data, maxImgDim);
+
+    cv::Mat line_meta;
+    std::vector<cv::Mat> line_cols = {lines_Mf, line_max_min_1, line_max_min_2, line_mid_surface};
+    cv::hconcat(line_cols, line_meta);
+    *(sfm->iImageLines(img_ind)) = std::move(line_meta);
     cv::Mat inter_ranges;
     hconcat(inter_lines_Mf, inter_max_min, *(sfm->iJunctionLines(img_ind)));
 

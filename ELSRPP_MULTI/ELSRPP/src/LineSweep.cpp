@@ -1,5 +1,10 @@
 #include "LineSweep.h"
+#ifdef _WIN32
 #include "IO.h"
+#endif
+#include "BoundedRaster.h"
+#include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <vector>
 // #include"ReconstructLines.h"
@@ -7,7 +12,6 @@
 #include "Parameters.h"
 #include <opencv2/core/core_c.h>
 
-#define LINE3D_VEC_COS 0.984807753012208
 #define MAX_PROJ_DIS 2.5 // px
 
 bool isChecked(std::vector<int> &checkArr, int lineID)
@@ -31,7 +35,7 @@ void map2Camera(float *CM, float *x, float *res_3_1)
     res_3_1[2] = CM[11] + CM[8] * x[0] + CM[9] * x[1] + CM[10] * x[2];
 }
 
-void bresenhamMap(int x1, int y1, int const x2, int const y2, int imr, int imc, ushort *map, ushort mark)
+void bresenhamMap(int x1, int y1, int const x2, int const y2, int imr, int imc, int *map, int mark)
 {
     // prepare for bresenham
     int delta_x(x2 - x1);
@@ -78,8 +82,8 @@ cv::Mat MergeProcess::createLineMap(int imageid)
 
     sfmM->iImSize(imageid, imr, imc);
 
-    cv::Mat map = cv::Mat::zeros(imr, imc, CV_16UC1);
-    ushort *mapptr = (ushort *)map.data;
+    cv::Mat map = cv::Mat::zeros(imr, imc, CV_32SC1);
+    int *mapptr = (int *)map.data;
 
     float *line = (float *)(imageline->data);
 
@@ -87,10 +91,10 @@ cv::Mat MergeProcess::createLineMap(int imageid)
     {
         // printf("lineID:%d\n", lineID);
 
-        int x1 = round(line[0]);
-        int y1 = round(line[1]);
-        int x2 = round(line[2]);
-        int y2 = round(line[3]);
+        int x1,y1,x2,y2;
+        if (!clipSearchSegment(line[0],line[1],line[2],line[3],imc,imr,0,x1,y1,x2,y2)) {
+            line += imageline->cols; continue;
+        }
         // printf("%hd %f %f %f %f\n", lineID,x1, y1, y1,y2);
         bresenhamMap(x1, y1, x2, y2, imr, imc, mapptr, lineID + 1);
 
@@ -100,15 +104,12 @@ cv::Mat MergeProcess::createLineMap(int imageid)
     return map;
 }
 
-void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch, float max_error, float mean,
-                                  float std)
+void MergeProcess::sweepCheckLine(const int *limap, int imageid, int curmatch)
 {
     cv::Mat *lines3dM = matchM->line3DArrPtr(curmatch);
     cv::Mat *lines2dM = sfmM->iImageLines(imageid);
 
     float *lines3 = (float *)lines3dM->data;
-    float *M = sfmM->iCamera33TransPtr(imageid);
-    float *C = sfmM->iCameraCenterPtr(imageid);
     float *cam = sfmM->iCameraMatPtr(imageid);
 
     float xp[3], yp[3];
@@ -117,26 +118,15 @@ void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch
 
     sfmM->iImSize(imageid, imr, imc);
 
-    std::vector<int> checkarr;
+    std::vector<int> seenStamp(lines2dM->rows, 0);
+    int stamp = 0;
 
     for (int matchID = 0; matchID < lines3dM->rows; matchID++)
     {
-
-        ushort checkIDArr[50];
-        int checkCounter = 0;
-
-        int mark, bestLineID, bestLineID2;
+        int mark, bestLineID;
 
         float bestDis = 999;
-        float bestDis2 = 999;
         bestLineID = -1;
-        bestLineID2 = -1;
-
-        float vec31[3], vec32[3];
-
-        vec31[0] = lines3[0] - lines3[3];
-        vec31[1] = lines3[1] - lines3[4];
-        vec31[2] = lines3[2] - lines3[5];
 
         // printf("lines read\n");
         map2Camera(cam, lines3, xp);
@@ -145,6 +135,9 @@ void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch
 
         lines3 = lines3 + lines3dM->cols;
 
+        if (!std::isfinite(xp[2]) || !std::isfinite(yp[2]) || xp[2]<=1e-8f || yp[2]<=1e-8f) continue;
+        const float w_p1 = xp[2];
+        const float w_p2 = yp[2];
         xp[0] = xp[0] / xp[2];
         xp[1] = xp[1] / xp[2];
         yp[0] = yp[0] / yp[2];
@@ -154,18 +147,26 @@ void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch
         xp[2] = 1;
         yp[2] = 1;
 
+        float l_proj[3];
+        cross_v3(xp, yp, l_proj);
+        const float l_proj_norm = std::sqrt(l_proj[0] * l_proj[0] + l_proj[1] * l_proj[1]);
+        if (!(l_proj_norm > 0.0f) || !std::isfinite(l_proj_norm))
+            continue;
+        const float inv_norm = 1.0f / l_proj_norm;
+
         float vec[2], vec1[2], vec_mark2[2];
         vec[0] = yp[0] - xp[0];
         vec[1] = yp[1] - xp[1];
         vec1[0] = vec[0];
         vec1[1] = vec[1];
+        const float seg_dx = vec[0];
+        const float seg_dy = vec[1];
+        const float seg_len2 = seg_dx * seg_dx + seg_dy * seg_dy;
 
-        int x1 = round(xp[0]);
-        int y1 = round(xp[1]);
-        int x2 = round(yp[0]);
-        int y2 = round(yp[1]);
+        int x1,y1,x2,y2;
+        if (!clipSearchSegment(xp[0],xp[1],yp[0],yp[1],imc,imr,3,x1,y1,x2,y2)) continue;
 
-        if (vec[0] > vec[1])
+        if (std::abs(vec[0]) > std::abs(vec[1]))
         {
             vec[0] = 0;
             vec[1] = 1;
@@ -195,7 +196,7 @@ void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch
         else
             error = (delta_x - (delta_y >> 1));
 
-        checkarr.clear();
+        ++stamp;
 
         while (BresenhamItera(x1, y1, x2, y2, ix, iy, delta_x, delta_y, error))
         {
@@ -210,8 +211,10 @@ void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch
                 // is checked validation
                 // printf("check mark in \n");
                 mark = (int)(limap[imc * cury + curx]) - 1;
-                if (isChecked(checkarr, mark))
+                if (mark < 0 || mark >= lines2dM->rows) continue;
+                if (seenStamp[mark] == stamp)
                     continue;
+                seenStamp[mark] = stamp;
 
                 float *line2d = (float *)lines2dM->data + mark * lines2dM->cols;
 
@@ -225,11 +228,33 @@ void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch
                 if (!twoLines_intersec(xp, yp, line2d, line2d + 2, 0.5))
                     continue;
                 // line 2 line distance
-                float l2l_dis = checkLine2D(line2d, xp, yp);
+                const float d1 = std::abs(line2d[0] * l_proj[0] + line2d[1] * l_proj[1] + l_proj[2]) * inv_norm;
+                const float d2 = std::abs(line2d[2] * l_proj[0] + line2d[3] * l_proj[1] + l_proj[2]) * inv_norm;
+                const float l2l_dis = d1 > d2 ? d1 : d2;
 
                 // line 3d check
                 if (l2l_dis > MAX_PROJ_DIS)
                     continue;
+
+                if (lines2dM->cols >= 11)
+                {
+                    float s = 0.5f;
+                    if (seg_len2 > 1e-6f)
+                        s = std::clamp(((line2d[4] - xp[0]) * seg_dx + (line2d[5] - xp[1]) * seg_dy) / seg_len2, 0.0f, 1.0f);
+                    const float denomW = (1.0f - s) * w_p2 + s * w_p1;
+                    if (denomW > 1e-8f)
+                    {
+                        const float w_at_mid = (w_p1 * w_p2) / denomW;
+                        const bool isSmooth2d = (lines2dM->cols >= 14 && line2d[13] > 0.5f);
+                        const float min_d_raw = std::min(line2d[7], line2d[9]);
+                        const float max_d_raw = std::max(line2d[8], line2d[10]);
+                        const float min_d = isSmooth2d ? min_d_raw : (0.85f * min_d_raw);
+                        const float max_d = isSmooth2d ? max_d_raw : (1.15f * max_d_raw);
+                        if (std::isfinite(min_d) && std::isfinite(max_d) && min_d <= max_d &&
+                            (w_at_mid < min_d || w_at_mid > max_d))
+                            continue;
+                    }
+                }
 
                 if (l2l_dis < bestDis)
                 {
@@ -248,7 +273,6 @@ void MergeProcess::sweepCheckLine(const ushort *limap, int imageid, int curmatch
 
         camsID[curmatch][matchID].push_back(imageid);
         lineID[curmatch][matchID].push_back(bestLineID);
-        errors[curmatch][matchID].push_back(abs((bestDis - mean)) / std);
     }
 }
 
@@ -282,7 +306,7 @@ void MergeProcess::beginSweep()
             matchID_Vec.push_back(matchID);
         }
 
-        printf("sweeping %d pairs ", matchID_Vec.size());
+        printf("sweeping %zu pairs ", matchID_Vec.size());
 
         sweep4Image(imageID, matchID_Vec);
 
@@ -294,13 +318,12 @@ void MergeProcess::sweep4Image(int imageID, std::vector<int> matchids)
 {
 
     cv::Mat limap = createLineMap(imageID);
-    ushort *limapptr = (ushort *)limap.data;
+    int *limapptr = (int *)limap.data;
 
-    float max_error = 0, mean = 0, std = 0;
-    sfmM->getTrainCell(imageID, mean, std, max_error);
 
-#pragma omp parallel for
-    for (int i = 0; i < matchids.size(); i++)
+    const int nMatches = static_cast<int>(matchids.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int i = 0; i < nMatches; i++)
     {
         int matchID = matchids[i];
         cv::Mat *curLines3D = (matchM->line3DArrPtr(matchID));
@@ -308,7 +331,7 @@ void MergeProcess::sweep4Image(int imageID, std::vector<int> matchids)
         if (matchSize <= minimumCellCout)
             continue;
 
-        sweepCheckLine(limapptr, imageID, matchID, max_error, mean, std);
+        sweepCheckLine(limapptr, imageID, matchID);
     }
 }
 
@@ -320,7 +343,6 @@ MergeProcess::MergeProcess(SfMManager *sfmM, MatchManager *matchM)
 
     camsID.resize(matchM->matchSize());
     lineID.resize(matchM->matchSize());
-    errors.resize(matchM->matchSize());
     // pairID.resize(matchM->matchSize());
 
     for (int i = 0; i < matchM->matchSize(); i++)
@@ -332,7 +354,6 @@ MergeProcess::MergeProcess(SfMManager *sfmM, MatchManager *matchM)
 
         camsID[i].resize(n);
         lineID[i].resize(n);
-        errors[i].resize(n);
     }
 
     int im1 = 0, im2 = 0;
@@ -340,7 +361,7 @@ MergeProcess::MergeProcess(SfMManager *sfmM, MatchManager *matchM)
     for (int i = 0; i < matchM->matchSize(); i++)
     {
         cv::Mat *matchMi = matchM->matcheArrPtr(i);
-        ushort *matchMiptr = (ushort *)matchMi->data;
+        int *matchMiptr = (int *)matchMi->data;
         matchM->iPairIndex(i, im1, im2);
 
         int n = matchM->line3DArrPtr(i)->rows;

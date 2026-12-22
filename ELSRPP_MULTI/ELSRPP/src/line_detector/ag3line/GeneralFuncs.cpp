@@ -29,59 +29,6 @@ int round_my(float number)
     return (number > 0.0) ? (number + 0.5) : (number - 0.5); 
 }
 
-
- 
-void getAllFiles(std::string path, std::vector<std::string>&files, std::string fileType){
- 
-
-	intptr_t  hFile = 0;
-    struct _finddata_t  fileInfo;
-    std::string p;
- 
-    if ((hFile = _findfirst(p.assign(path).append("\\*" + fileType).c_str(), &fileInfo)) != -1){
-        do{
-            files.push_back(p.assign(path).append("\\").append(fileInfo.name));
-        } while (_findnext(hFile, &fileInfo) == 0);
- 
-        _findclose(hFile);////
- 
-    }
- 
-}
-void getPixels4Dir(float theta,float* xxs,float* yys)
-{
-		switch (direction(theta))
-			{
-			case 1:
-				xxs[1]=xxs[0]+1;
-				yys[1]=yys[0];
-				xxs[2]=xxs[0]-1;
-				yys[2]=yys[0];
-				break;
-			case 4:
-				xxs[1]=xxs[0]+1;
-				yys[1]=yys[0]+1;
-				xxs[2]=xxs[0]-1;
-				yys[2]=yys[0]-1;
-			
-				break;
-			case 3:
-				xxs[1]=xxs[0];
-				yys[1]=yys[0]+1;
-				xxs[2]=xxs[0];
-				yys[2]=yys[0]-1;
-				break;
-			case 2:
-				xxs[1]=xxs[0]-1;
-				yys[1]=yys[0]+1;
-				xxs[2]=xxs[0]+1;
-				yys[2]=yys[0]-1;
-				break;
-			}
-
-
-}
-
 int direction(double regang)
 {	/*
 	1:
@@ -116,14 +63,12 @@ int direction(double regang)
 		(regang>=-1.9635&&regang<= -1.1781))
 		return 3;
 
-
 	if ((regang>=1.9635&&regang<= 2.7489)||
 		(regang<= -0.3927&&regang>=-1.1781))
 		return 4;
 
 	return 0;
 }
-
 
 void Bresenham(int x1,
 	int y1,
@@ -194,7 +139,6 @@ void Bresenham(int x1,
 	}
 }
 
-
 bool goVertical(float regang)
 {	//check if the angle goes horizon
 
@@ -203,7 +147,6 @@ bool goVertical(float regang)
 		(regang<-2.3563&&regang>-3.15);
 	return ish;
 }
-
 
 void EnumerateRectPoints1(double sx, double sy, double ex, double ey, Point3i*linereg,int*pNoPoints , double width,int xsize)
 {
@@ -215,7 +158,6 @@ void EnumerateRectPoints1(double sx, double sy, double ex, double ey, Point3i*li
 	double y1 = sy;
 	double x2 = ex;
 	double y2 = ey;
-	
 
 	double dx = x2 - x1;
 	double dy = y2 - y1;
@@ -379,107 +321,5 @@ void EnumerateRectPoints1(double sx, double sy, double ex, double ey, Point3i*li
 	*pNoPoints = noPoints;
 }
 
-void getRoundPixels(BaseLine*bl,Point3i*reg,int *size)
-{
-	float dx=(bl->x2-bl->x1)/bl->length;
-	float dy=(bl->y2-bl->y1)/bl->length;
-
-	*size=round_my(bl->length);
-	int locat;
-	for(int i=0;i<*size;i++)
-	{
-		
-		reg[i].x=round_my(bl->x1+i*dx);
-		reg[i].y=round_my(bl->y1+i*dy);
-		locat=reg[i].y*bl->xsize+reg[i].x;
-		reg[i].z=locat;
-	}
-}
-
-int partition(float *array, int left, int right)
-{
-	if (array == NULL)
-		return -1;
-
-	int pos = right;
-	right--;
-	while (left <= right)
-	{
-		while (left < pos && array[left] <= array[pos])
-			left++;
-
-		while (right >= 0 && array[right] > array[pos])
-			right--;
-
-		if (left >= right)
-			break;
-
-		swap(array[left], array[right]);
-	}
-	swap(array[left], array[pos]);
-
-	return left;
-}
-
-float getMidIndex(float *array1, int size)
-{
-	if (array1 == NULL || size <= 0)
-		return -1;
-
-	int left = 0;
-	int right = size - 1;
-	int midPos = right >> 1;
-	int index = -1;
-
-	while (index != midPos)
-	{
-		index = partition(array1, left, right);
-
-		if (index < midPos)
-		{
-			left = index + 1;
-		}
-		else if (index > midPos)
-		{
-			right = index - 1;
-		} 
-		else
-		{
-			break;
-		}
-	}
-
-	assert(index == midPos);
-	return array1[index];
-}
-
 //mean value of the arry
-float mean(float*value,int ed)
-{
-	float sum=0;
-	for(int i=0;i<ed;i++)
-	{
-		sum+=value[i];
-	}
-	return sum/(float)ed;
-}
-
-void sdeviation(float*value,int ed,float*m,float*std)
-{
-	//*getMidIndex(value,ed);
-	
-	float meanv=mean(value,ed);
-	*m=meanv;
-	float cell,sum;
-	sum=0;
-	for(int i=0;i<ed;i++)
-	{
-		cell=value[i]-(meanv);
-		cell=cell*cell;
-		sum+=cell;
-	}
-	ed=ed-1;
-	*std=sqrt2(sum/(float)ed);
-}
-
 
